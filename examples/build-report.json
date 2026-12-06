@@ -1,0 +1,26 @@
+{
+  "schema_version": 1,
+  "provider": "jenkins",
+  "build_id": "example-42",
+  "repository": "example/payments",
+  "commit": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+  "image": "registry.example.com/demo/payments@sha256:bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb",
+  "checks": {
+    "tests": {
+      "outcome": "pass"
+    },
+    "jacoco": {
+      "outcome": "pass"
+    },
+    "sonar": {
+      "outcome": "pass"
+    },
+    "snyk": {
+      "outcome": "pass"
+    },
+    "image_scan": {
+      "outcome": "pass",
+      "image": "registry.example.com/demo/payments@sha256:bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb"
+    }
+  }
+}

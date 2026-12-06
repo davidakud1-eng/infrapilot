@@ -1,0 +1,75 @@
+from typing import Annotated, Literal
+from uuid import UUID, uuid4
+
+from fastapi import FastAPI, Header, HTTPException, Response
+from psycopg.types.json import Jsonb
+from pydantic import BaseModel, ConfigDict, Field
+
+from infrapilot.db import connect
+
+app = FastAPI(title="InfraPilot")
+
+
+class PreviewRequest(BaseModel):
+    model_config = ConfigDict(extra="forbid", strict=True)
+
+    repository: str = Field(
+        max_length=180, pattern=r"^[A-Za-z0-9_-]+/[A-Za-z0-9_.-]+$"
+    )
+    commit: str = Field(pattern=r"^[0-9a-f]{40}$")
+    profile: Literal["local-preview"] = "local-preview"
+    expires_in_hours: int = Field(default=8, ge=1, le=24)
+
+
+@app.post("/runs", status_code=202)
+def submit(
+    request: PreviewRequest,
+    response: Response,
+    key: Annotated[str, Header(alias="Idempotency-Key", min_length=1, max_length=128)],
+):
+    payload = request.model_dump()
+    with connect() as conn:
+        row = conn.execute(
+            """
+            INSERT INTO runs (id, request_key, request, status)
+            VALUES (%s, %s, %s, 'queued')
+            ON CONFLICT (request_key) DO NOTHING
+            RETURNING *
+            """,
+            (uuid4(), key, Jsonb(payload)),
+        ).fetchone()
+        if row is None:
+            row = conn.execute(
+                "SELECT * FROM runs WHERE request_key = %s", (key,)
+            ).fetchone()
+            if row["request"] != payload:
+                raise HTTPException(409, "Idempotency key already used for a different request")
+    response.headers["Location"] = f"/runs/{row['id']}"
+    return public_run(row)
+
+
+@app.get("/runs/{run_id}")
+def get_run(run_id: UUID):
+    with connect() as conn:
+        row = conn.execute(
+            """
+            SELECT runs.*, (
+                SELECT to_jsonb(deployment) - 'run_id'
+                FROM preview_deployments AS deployment WHERE deployment.run_id = runs.id
+            ) AS deployment, (
+                SELECT build.evidence FROM ci_evidence AS build WHERE build.run_id = runs.id
+            ) AS build_evidence, (
+                SELECT to_jsonb(submission) - 'run_id' FROM jenkins_submissions AS submission
+                WHERE submission.run_id = runs.id
+            ) AS jenkins_submission
+            FROM runs WHERE id = %s
+            """,
+            (run_id,),
+        ).fetchone()
+    if row is None:
+        raise HTTPException(404, "Run not found")
+    return public_run(row)
+
+
+def public_run(row):
+    return {key: value for key, value in row.items() if key != "request_key"}

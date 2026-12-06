@@ -1,0 +1,192 @@
+# How InfraPilot works so far
+
+## 1. Submit and plan
+
+`cli.py` turns a terminal command into an HTTP request. `api.py` checks
+the repository, commit and duration formats. PostgreSQL stores the request
+and its idempotency key. A repeated key with the same inputs returns the
+same run ID. The worker locks one queued row, writes a draft plan and
+commits the change. Restarting the API leaves the plan in PostgreSQL.
+
+## 2. Check the release gate
+
+The local operator chooses a simulated result when starting the worker.
+The worker records it in the plan as pass, fail, or unavailable. The
+deployment command reads that saved result before contacting Kubernetes.
+A failed, unavailable, or missing result stops the command. A passing
+result allows it to continue. Real CI evidence will replace the simulation
+when the build integration is added.
+
+## 3. Deploy and verify
+
+`preview.py` takes a planned run and records a deployment attempt with
+the context, cluster identity, namespace and release name. It passes the
+run ID to Helm as an ownership value. The bundled chart starts an NGINX
+sample and creates a Service. InfraPilot waits for the Deployment to roll
+out and checks that the Service returns the run-specific page. PostgreSQL
+records the outcome. The duration starts when the preview is marked ready.
+
+## 4. Expire and clean up
+
+The worker only looks for expired previews when an operator supplies
+`--cleanup-context`. `cleanup.py` selects ready previews whose expiry has
+passed. A PostgreSQL session lock gives one connected worker responsibility
+for a run. Before uninstalling, the worker compares the recorded cluster
+identity and checks the Helm release's ownership value. Afterward it
+checks that the sample Deployment, Service, and ConfigMap are gone.
+
+If the release is already gone, the verification still runs. A missing
+cluster, ownership mismatch or remaining resource leaves a visible
+cleanup failure. The worker can retry after one minute. If it is
+interrupted, a later worker can recheck the recorded release and resources.
+
+## 5. Read status
+
+The top-level `status` follows planning. `deployment.status` follows
+the application rollout. `deployment.expires_at` and
+`deployment.cleanup_status` follow expiry and removal. Keeping these
+separate lets the API show that a deployment succeeded and was later removed.
+
+Earlier releases lack ownership and expiry data. Failed or interrupted
+deployments still need operator inspection. The cleanup scope is the
+three objects in the sample chart and its Helm release. The namespace
+is shared and kept for later previews.
+
+## 6. Recover after an interruption
+
+The deploy command holds a database session lock and commits the deployment
+record before calling Helm. If the process stops, the session ends and the
+record survives. The recovery command takes the same lock and checks the
+saved target plus the release status and ownership. If rollout and HTTP
+verification pass, it can mark the original run ready and start its expiry
+clock. If it cannot verify the outcome, it records `needs_review` inside
+the deployment result and leaves the attempt available for reinspection.
+
+## 7. How we test the complete local workflow
+
+`scripts/accept-kind.sh` creates a cluster and database dedicated to a test run,
+then starts the API and invokes `scripts/check_preview.py`. The Python script
+uses the CLI to submit and plan real runs. Its one injected fault is an
+interruption just after a real Helm install returns. Recovery must find and
+verify that existing release. Finally the test advances one expiry and checks
+that the worker removes that release while another preview still responds.
+
+## 8. Run the same check in GitHub Actions
+
+`.github/workflows/local-acceptance.yml` runs on pull requests and can be
+started manually. It uses a hosted Ubuntu runner, installs InfraPilot in a
+Python virtual environment, and records the runner's tool versions. The job
+invokes the same shell script used for local acceptance. The test's exit
+status determines whether the job passes, and GitHub retains the combined
+test log for inspection. The workflow uses a disposable local cluster and
+database and needs no AWS credentials.
+
+## 9. Check permissions before targeting EKS
+
+The operator selects a kubeconfig context and namespace explicitly. InfraPilot
+runs Kubernetes authorization reviews for the operations needed by the current
+sample chart. It checks Helm's release storage, creation and removal of chart
+objects, and the watches and Service proxy access used for verification.
+Kubernetes evaluates the checks as the caller configured in kubeconfig.
+InfraPilot prints each result so the operator can distinguish missing access
+from a cluster connection or authentication error.
+
+## 10. Connect a build to the deployment request
+
+`evidence.py` parses a structured JSON report. It checks the repository and
+commit against the run before writing anything. The proposed Java release
+profile requires test, JaCoCo, Sonar, Snyk and image-scan outcomes. The scan
+must refer to the same digest-pinned image listed in the build result.
+PostgreSQL stores the report and the decision together. Resubmitting identical
+evidence is safe. A different report needs a separate run, which keeps the
+first decision auditable.
+
+A report is imported by an operator at this stage. Calling the decision
+`eligible` means it meets these checks. A later provider adapter will verify
+that the actual CI service produced the evidence before enabling deployment.
+
+## 11. Read build evidence from Jenkins
+
+The operator selects a numbered build within the configured Jenkins job.
+`jenkins.py` reads the build's API metadata using a Jenkins API token.
+It checks that the build completed successfully and archived the named
+report, then fetches the report from that same build. The adapter
+requires HTTPS and refuses redirects so the credential stays on the
+configured endpoint. The report must name Jenkins and match the
+selected build number. The evidence module then checks the requested
+repository, commit, required checks, and image digest before recording
+the result and its Jenkins build URL.
+
+## 12. Produce the same evidence Jenkins will serve
+
+Jenkins checks out the application and runs the required stages. A final
+stage sends the checkout commit, build number, check results and digest
+references to `make-jenkins-report`. The producer uses the same schema and
+release policy as the importer. This catches missing checks and cases where a
+pipeline reports a scan for a different image. The stage archives that JSON
+under the filename the importer already knows. A failed producer command
+stops the stage before Jenkins archives a report.
+
+## 13. Hand the Jenkins image to Helm
+
+`eks.py` checks whether the saved report came through the Jenkins adapter
+and still meets the release policy. The operator supplies an approved
+image repository and an existing cluster context and namespace. InfraPilot
+uses the digest from the report, records the target, and runs Helm against
+that namespace. It waits for rollout, checks the live Deployment template
+references the approved image, and asks the application for its health
+status. The bundled Java chart uses the app's existing Actuator health path.
+
+
+## 14. Expire an EKS preview safely
+
+Before Helm installs, InfraPilot records the UID of the pre-created
+namespace. That UID lets the cleanup worker distinguish the original
+namespace from a replacement using the same name. The worker must be
+explicitly configured for both the context and namespace. It selects
+expired EKS releases, checks the namespace UID and the Helm ownership value,
+then uninstalls the matching release and verifies its Deployment and Service
+are gone. It keeps the shared namespace. Previous releases without a
+recorded expiry still need manual inspection.
+
+## 15. Recover an interrupted EKS release
+
+`recover-eks` takes the same PostgreSQL lock as EKS deployment, so it can
+inspect an interrupted run once the original process releases its lock.
+It reads the recorded context, namespace UID, Helm release and approved
+image. It checks Helm status and ownership before running the same
+rollout, image and health checks used by the original deploy command.
+If all pass, it marks the original run ready and starts its expiry. If a
+check cannot establish what happened, it records the stage and reason
+for review. The command performs no new install or cleanup.
+
+## 16. Queue a Jenkins build
+
+The operator starts a build for a planned run. InfraPilot checks that the
+requested repository matches the dedicated job, then saves a submission
+intent before making the Jenkins API call. The job receives the exact
+commit plus the InfraPilot run ID. A successful response stores the queue
+URL, and repeating the same command returns the existing receipt. If the
+call times out, Jenkins may already have queued it. The saved intent
+blocks a second submission while the operator checks what happened.
+
+## 17. Follow a Jenkins queue receipt to a build
+
+`sync-jenkins-build` reads the saved queue item from the same configured
+controller and checks the returned queue ID. It records waiting or cancelled
+status, or saves the assigned build number once Jenkins links it to the
+configured job. Terminal results are kept so later status checks can use
+them even if Jenkins drops the queue item. For builds submitted through
+InfraPilot, the evidence command uses that recorded build number. A
+manually supplied number must match the recorded assignment.
+
+## 18. Advance the Jenkins workflow from the saved run
+
+`advance-jenkins` reads the submission and evidence records first. On a
+new run it calls the same guarded submission function. On a queued run
+it uses its saved receipt and checks the assigned build. A running build
+simply returns `building`. A failed build's Jenkins result is saved so
+later checks can report it from PostgreSQL. A successful build goes
+through report validation and records its release decision. The command
+stops at that decision. EKS deployment still needs a separate command
+with the approved cluster, namespace, and image repository.

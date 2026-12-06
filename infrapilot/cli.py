@@ -1,0 +1,253 @@
+import argparse
+import json
+import os
+import subprocess
+from pathlib import Path
+from urllib.error import URLError
+from urllib.request import Request, urlopen
+from uuid import UUID, uuid4
+
+
+def main():
+    parser = argparse.ArgumentParser(prog="infrapilot")
+    commands = parser.add_subparsers(dest="command", required=True)
+    commands.add_parser("init-db")
+    worker = commands.add_parser("worker")
+    worker.add_argument("--once", action="store_true")
+    worker.add_argument("--cleanup-context")
+    worker.add_argument("--eks-cleanup-namespace", help="Enable expiry cleanup for this EKS namespace.")
+    worker.add_argument(
+        "--demo-gate", choices=("pass", "fail", "unavailable"), default="unavailable",
+        help="Simulated local release check result for newly planned runs.",
+    )
+    submit = commands.add_parser("submit")
+    submit.add_argument("repository")
+    submit.add_argument("commit")
+    submit.add_argument("--expires-in-hours", type=int, default=8)
+    submit.add_argument("--key")
+    status = commands.add_parser("status")
+    status.add_argument("run_id", type=UUID)
+    deploy = commands.add_parser("deploy-local")
+    deploy.add_argument("run_id", type=UUID)
+    deploy.add_argument("--context", required=True)
+    recover = commands.add_parser("recover-local")
+    recover.add_argument("run_id", type=UUID)
+    recover.add_argument("--context", required=True)
+    preflight = commands.add_parser("preflight-eks")
+    preflight.add_argument("--context", required=True)
+    preflight.add_argument("--namespace", required=True)
+    evidence = commands.add_parser("record-build")
+    evidence.add_argument("run_id", type=UUID)
+    evidence.add_argument("report_file", type=Path)
+    jenkins = commands.add_parser("fetch-jenkins-build")
+    jenkins.add_argument("run_id", type=UUID)
+    jenkins.add_argument("build_number", type=int, nargs="?")
+    producer = commands.add_parser("make-jenkins-report")
+    producer.add_argument("--repository", required=True)
+    producer.add_argument("--commit", required=True)
+    producer.add_argument("--build-number", type=int, required=True)
+    producer.add_argument("--image", required=True)
+    producer.add_argument("--scanned-image", required=True)
+    producer.add_argument("--check", action="append", default=[])
+    eks = commands.add_parser("deploy-eks")
+    eks.add_argument("run_id", type=UUID)
+    eks.add_argument("--context", required=True)
+    eks.add_argument("--namespace", required=True)
+    eks.add_argument("--image-repository", required=True)
+    eks_recovery = commands.add_parser("recover-eks")
+    eks_recovery.add_argument("run_id", type=UUID)
+    eks_recovery.add_argument("--context", required=True)
+    eks_recovery.add_argument("--namespace", required=True)
+    start = commands.add_parser("start-jenkins-build")
+    start.add_argument("run_id", type=UUID)
+    sync = commands.add_parser("sync-jenkins-build")
+    sync.add_argument("run_id", type=UUID)
+    advance = commands.add_parser("advance-jenkins")
+    advance.add_argument("run_id", type=UUID)
+    args = parser.parse_args()
+
+    if args.command == "advance-jenkins":
+        from infrapilot.jenkins_flow import advance_jenkins
+
+        try:
+            result = advance_jenkins(args.run_id)
+        except ValueError as error:
+            parser.exit(2, f"Could not advance Jenkins workflow: {error}\n")
+        print(json.dumps(result, indent=2))
+        if result["stage"] in {"cancelled", "build_failed", "blocked", "needs_review"}:
+            parser.exit(1)
+        return
+
+    if args.command == "sync-jenkins-build":
+        from infrapilot.jenkins_submit import sync_jenkins
+
+        try:
+            state, number = sync_jenkins(args.run_id)
+        except ValueError as error:
+            parser.exit(1, f"Could not read Jenkins queue: {error}\n")
+        print(json.dumps({"queue_state": state, "build_number": number}, indent=2))
+        return
+
+    if args.command == "start-jenkins-build":
+        from infrapilot.jenkins_submit import start_jenkins
+
+        try:
+            receipt = start_jenkins(args.run_id)
+        except ValueError as error:
+            parser.exit(1, f"Could not queue Jenkins build: {error}\n")
+        print(json.dumps(receipt, indent=2))
+        return
+
+    if args.command == "recover-eks":
+        from infrapilot.eks import recover_eks
+
+        try:
+            target = recover_eks(args.run_id, args.context, args.namespace)
+        except ValueError as error:
+            parser.exit(1, f"EKS recovery failed: {error}\n")
+        print(json.dumps(target, indent=2))
+        return
+
+    if args.command == "deploy-eks":
+        from infrapilot.eks import deploy_eks
+
+        try:
+            target = deploy_eks(args.run_id, args.context, args.namespace, args.image_repository)
+        except (ValueError, OSError, subprocess.SubprocessError) as error:
+            parser.exit(1, f"EKS deployment failed: {error}\n")
+        print(json.dumps(target, indent=2))
+        return
+
+    if args.command == "make-jenkins-report":
+        from infrapilot.evidence import evaluate
+        from infrapilot.jenkins_report import make_report
+
+        try:
+            report = make_report(
+                args.repository, args.commit, args.build_number,
+                args.image, args.scanned_image, args.check,
+            )
+        except ValueError as error:
+            parser.exit(2, f"Invalid build report: {error}\n")
+        decision = evaluate(report)
+        if not decision["eligible"]:
+            parser.exit(1, json.dumps(decision["blockers"], sort_keys=True) + "\n")
+        print(report.model_dump_json(indent=2, exclude_none=True))
+        return
+
+    if args.command == "fetch-jenkins-build":
+        from infrapilot.evidence import record_evidence
+        from infrapilot.jenkins import fetch_build_report
+        from infrapilot.jenkins_submit import select_build
+
+        try:
+            report, provenance = fetch_build_report(select_build(args.run_id, args.build_number))
+            evidence = record_evidence(args.run_id, report, provenance)
+        except ValueError as error:
+            parser.exit(2, f"Could not import Jenkins evidence: {error}\n")
+        print(json.dumps(evidence["decision"], indent=2))
+        if not evidence["decision"]["eligible"]:
+            parser.exit(1)
+        return
+
+    if args.command == "record-build":
+        from infrapilot.evidence import BuildReport, record_evidence
+
+        try:
+            with args.report_file.open("rb") as source:
+                data = source.read(65_537)
+            if len(data) > 65_536:
+                raise ValueError("Build report exceeds 64 KiB.")
+            report = BuildReport.model_validate_json(data)
+            recorded = record_evidence(args.run_id, report)
+        except (ValueError, OSError) as error:
+            parser.exit(2, f"Could not record build evidence: {error}\n")
+        print(json.dumps(recorded["decision"], indent=2))
+        if not recorded["decision"]["eligible"]:
+            parser.exit(1)
+        return
+
+    if args.command == "preflight-eks":
+        from infrapilot.preflight import check_target
+
+        try:
+            report = check_target(args.context, args.namespace)
+        except (ValueError, OSError, subprocess.TimeoutExpired) as error:
+            parser.exit(2, f"Preflight error: {error}\n")
+        print(json.dumps(report, indent=2))
+        if report["authorization"] != "allowed":
+            parser.exit(1 if report["authorization"] == "denied" else 2)
+        return
+
+    if args.command == "init-db":
+        from infrapilot.db import initialize
+
+        initialize()
+        return
+    if args.command == "worker":
+        from infrapilot.worker import run_forever, tick
+
+        if args.eks_cleanup_namespace is not None:
+            from infrapilot.preflight import validate_target
+
+            if not args.cleanup_context or args.cleanup_context.startswith("kind-"):
+                parser.error("EKS cleanup requires an explicit EKS --cleanup-context.")
+            try:
+                validate_target(args.cleanup_context, args.eks_cleanup_namespace)
+            except ValueError as error:
+                parser.error(str(error))
+        elif args.cleanup_context is not None:
+            from infrapilot.preview import validate_context
+
+            try:
+                validate_context(args.cleanup_context)
+            except ValueError as error:
+                parser.error(str(error))
+        if args.once:
+            tick(args.cleanup_context, args.demo_gate, args.eks_cleanup_namespace)
+        else:
+            run_forever(args.cleanup_context, args.demo_gate, args.eks_cleanup_namespace)
+        return
+
+    if args.command in {"deploy-local", "recover-local"}:
+        from infrapilot.preview import deploy_preview, recover_preview
+
+        operation = deploy_preview if args.command == "deploy-local" else recover_preview
+
+        try:
+            target = operation(args.run_id, args.context)
+        except (ValueError, OSError, subprocess.SubprocessError) as error:
+            detail = getattr(error, "stderr", None) or str(error)
+            parser.exit(1, f"{detail.strip()}\n")
+        print(json.dumps(target, indent=2))
+        return
+
+    base_url = os.environ.get("INFRAPILOT_API_URL", "http://127.0.0.1:8000").rstrip("/")
+    if args.command == "submit":
+        payload = {
+            "repository": args.repository,
+            "commit": args.commit,
+            "expires_in_hours": args.expires_in_hours,
+        }
+        request = Request(
+            base_url + "/runs",
+            data=json.dumps(payload).encode(),
+            headers={
+                "Content-Type": "application/json",
+                "Idempotency-Key": args.key or str(uuid4()),
+            },
+        )
+    else:
+        request = Request(f"{base_url}/runs/{args.run_id}")
+
+    try:
+        with urlopen(request, timeout=10) as response:
+            print(json.dumps(json.load(response), indent=2))
+    except URLError as error:
+        if hasattr(error, "read"):
+            parser.exit(1, f"{error}: {error.read().decode(errors='replace')}\n")
+        parser.exit(1, f"{error}\n")
+
+
+if __name__ == "__main__":
+    main()

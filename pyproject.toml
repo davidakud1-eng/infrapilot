@@ -1,0 +1,15 @@
+[build-system]
+requires = ["setuptools>=68"]
+build-backend = "setuptools.build_meta"
+
+[project]
+name = "infrapilot-starter"
+version = "0.15.0"
+requires-python = ">=3.11"
+dependencies = ["fastapi>=0.115,<1", "uvicorn>=0.34,<1", "psycopg[binary]>=3.2,<4"]
+
+[project.scripts]
+infrapilot = "infrapilot.cli:main"
+
+[tool.setuptools.package-data]
+infrapilot = ["schema.sql", "chart/*.yaml", "chart/templates/*.yaml", "eks_chart/*.yaml", "eks_chart/templates/*.yaml"]

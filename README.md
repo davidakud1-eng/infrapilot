@@ -1,0 +1,269 @@
+# InfraPilot starter
+
+This is the first build from reference architecture v0.3. The CLI submits a
+preview request to FastAPI. PostgreSQL assigns it a durable run record.
+A separate worker claims the queued run and saves a draft plan. Here,
+`planned` means that a plan exists. The worker has no deployment side effects.
+
+## Run locally
+
+With Python 3.11+ and Docker Compose, run from this directory:
+
+```sh
+python -m venv .venv
+. .venv/bin/activate
+pip install -e .
+docker compose up -d --wait
+export INFRAPILOT_DATABASE_URL=postgresql://infrapilot:local-preview@127.0.0.1:55432/infrapilot
+infrapilot init-db
+uvicorn infrapilot.api:app --host 127.0.0.1
+```
+
+In a second shell with the same virtual environment and database URL:
+
+```sh
+infrapilot submit example/payments-service 0123456789abcdef0123456789abcdef01234567 --key payments-demo
+infrapilot worker --once --demo-gate pass
+infrapilot status RUN_ID
+```
+
+Replace `RUN_ID` with the ID from submission. Expect `queued` before worker
+processing and `planned` afterwards. Restart the API and query the same ID.
+Resubmit the same command and key to retrieve the existing run. Reusing the key
+with different inputs returns HTTP 409. Run `infrapilot worker` to poll continuously.
+
+The repository and commit above are example inputs. This slice validates their
+format and stores them. It is a loopback-only development service without user
+authentication. The local Helm slice below adds deployment and health
+verification.
+
+## Deploy and verify the local sample
+
+Install Helm, kubectl and kind. Create a disposable cluster with
+`kind create cluster --name infrapilot`. Run `infrapilot init-db` again after
+updating an existing database. Once a run is planned, execute:
+
+```sh
+infrapilot deploy-local RUN_ID --context kind-infrapilot
+infrapilot status RUN_ID
+```
+
+The launcher records the deployment target before running Helm. It installs an
+NGINX sample with a run-specific response, waits for the rollout, then checks
+the Service through the Kubernetes API. It records the outcome in
+`deployment.status` and `deployment.result`. Use only a disposable local cluster.
+The sample is independent of the repository and commit fields, which remain
+metadata until CI is connected.
+
+To visit the sample locally, use the release name printed by the command:
+
+```sh
+kubectl --context kind-infrapilot -n infrapilot-preview port-forward service/RELEASE 8080:80
+```
+
+Open http://127.0.0.1:8080/. To remove this preview, run
+`helm uninstall RELEASE --kube-context kind-infrapilot --namespace infrapilot-preview`.
+Use the recorded target to inspect and clean up an interrupted or failed
+deployment. Each run accepts one deployment attempt. Real CI gates are a future step.
+
+## Enable expiration cleanup
+
+After upgrading, rerun `infrapilot init-db` to add the cleanup fields. For
+new previews, run a worker with the explicitly selected disposable cluster:
+
+```sh
+infrapilot worker --cleanup-context kind-infrapilot
+```
+
+Check `deployment.expires_at` and `deployment.cleanup_status` with the
+status command. The worker cleans expired, successfully verified releases.
+See [WALKTHROUGH.md](WALKTHROUGH.md) for the code path and failure handling.
+
+## Demonstrate the release gate
+
+For a fresh queued run, use `infrapilot worker --once --demo-gate fail`
+and try `deploy-local`. The deploy command exits before contacting the
+cluster. The status command shows the outcome in `plan.release_gate`.
+Omitting the flag records `unavailable`, which also blocks deployment.
+For a passing demo, submit a fresh run with a new request key and plan it
+with `--demo-gate pass`. Earlier plans without gate evidence need a new run.
+This simulates one required release check. It does not run a scanner.
+
+## Recover an interrupted local deployment
+
+If the deploy process was interrupted and status remains `deploying`:
+
+```sh
+infrapilot recover-local RUN_ID --context kind-infrapilot
+infrapilot status RUN_ID
+```
+
+Recovery checks the recorded cluster, Helm release status and ownership, then
+repeats rollout and endpoint verification. A verified release becomes ready.
+If evidence is incomplete, read `deployment.result` for the review outcome.
+The recovery command performs no install or delete operation.
+
+## Run the live acceptance check
+
+With the project installed and a running Docker daemon, install kind, kubectl,
+and Helm, then run `bash scripts/accept-kind.sh`. The check creates a disposable
+cluster, API, and PostgreSQL container. It demonstrates gate rejection, live
+rollout, recovery after a deliberately injected interruption, and expiry
+cleanup while a neighboring preview keeps serving traffic. The check advances
+one expiry in the isolated database so the test takes minutes. It removes the
+disposable cluster and database when it exits.
+
+### Run the check in GitHub Actions
+
+Place this project's files at the root of an InfraPilot repository, including
+the hidden `.github` directory. The **Local preview acceptance** workflow runs
+on pull requests. After the workflow is on the default branch, you can also
+run it from the Actions tab. The `local-preview-acceptance` artifact contains
+the combined test log.
+
+## Check an existing EKS deployment target
+
+With kubectl and an existing kubeconfig for the intended EKS deployment
+identity, run:
+
+```sh
+infrapilot preflight-eks --context my-eks-context --namespace infrapilot-preview
+```
+
+Use the name of the namespace an operator will provision for previews. This
+command asks Kubernetes to evaluate authorization for the bundled preview
+chart with Helm's default Secret storage. It does not create or modify
+workloads, namespaces, access entries, or IAM roles. It exits with 0 if all
+checks are allowed, 1 for denied permissions, and 2 if checks cannot complete.
+An allowed result is scoped to these authorization checks. Namespace existence,
+admission policies, image pulls, and ingress still need live validation.
+
+## Import a CI report
+
+Rerun `infrapilot init-db` after upgrading. For a planned run whose repository
+and commit match the report, run `infrapilot record-build RUN_ID REPORT.json`.
+See `examples/build-report.json` for a synthetic report.
+
+The command exits 0 for eligible evidence, 1 when required evidence blocks
+the release, and 2 for an invalid or mismatched report. The status command
+shows the imported report and decision as `build_evidence`. The import is
+for a trusted local operator. Eligibility means that the supplied evidence
+meets the contract. Provider authentication and deploying the accepted
+digest are subsequent integrations. The local demo still deploys its own
+sample image through the simulated gate.
+
+## Fetch the report from Jenkins
+
+Configure `INFRAPILOT_JENKINS_URL`, `INFRAPILOT_JENKINS_JOB`,
+`INFRAPILOT_JENKINS_USER`, and `INFRAPILOT_JENKINS_TOKEN` in the
+operator environment. Use an HTTPS Jenkins endpoint and a token with
+read access to the trusted build job. For jobs in folders, use a path
+such as `team/payments-build`.
+
+The job must archive `infrapilot-build-report.json` at the artifact root
+and set `build_id` to the Jenkins build number as a string. After the
+build completes successfully, run:
+
+```sh
+infrapilot fetch-jenkins-build RUN_ID BUILD_NUMBER
+infrapilot status RUN_ID
+```
+
+InfraPilot checks the build metadata and archive before applying the same
+evidence policy as the manual import. Use a fresh planned run if manual
+evidence has already been recorded. The Jenkins job must use a trusted
+pipeline when producing these reports. The fetch command neither starts
+the build nor deploys the image.
+
+### Produce the report in a Jenkins job
+
+Use `examples/jenkins-report-stage.groovy` in a trusted, build-only Jenkins
+job with InfraPilot installed on its agent. Wire the stage outcome variables
+to real checks. The command prints archive-ready JSON when every required
+check passes and the published and scanned digest references match. Missing,
+failed or skipped checks fail the stage before archival.
+
+For `dp-mywebapp`, keep the test, Snyk, SonarCloud and publishing logic as
+building blocks. Verify JaCoCo coverage evidence and wait for the Sonar quality
+gate. Publish a candidate image, resolve its registry digest, and run the
+image scan against that exact digest. Record the real tool outcomes. Omit the
+existing EKS deploy stage from the dedicated InfraPilot build job. The example
+stage is an integration template and does not modify the existing job.
+
+## Deploy an approved Jenkins image on an existing EKS cluster
+
+Set up an approved EKS context, pre-create the preview namespace, and allow
+image pulls from the intended registry. Run `preflight-eks`, then submit a
+run, plan it, and fetch a passing Jenkins build for the same commit. Deploy:
+
+```sh
+infrapilot deploy-eks RUN_ID --context my-eks-context \
+  --namespace infrapilot-preview --image-repository docker.io/example/payments
+```
+
+Use the exact repository prefix from the approved digest reference. This
+operator command installs a single internal Java preview using port 8080
+and `/actuator/health`. It never creates a namespace or provisions AWS
+infrastructure. Status records the approved image and verifies the rollout,
+the Deployment's image reference, and the application's health through the
+Service proxy. New EKS previews record expiry when they become ready. Enable the worker for
+the same context and namespace:
+
+```sh
+infrapilot worker --cleanup-context my-eks-context \
+  --eks-cleanup-namespace infrapilot-preview
+```
+
+The deployment and cleanup identity must be able to get the named namespace
+to verify its UID. The worker removes only matching, owned Helm releases
+that have expired. Earlier EKS previews without recorded namespace identity and failed
+attempts require operator inspection.
+
+### Recover an interrupted EKS deployment
+
+For a run still marked `deploying`:
+
+```sh
+infrapilot recover-eks RUN_ID --context my-eks-context --namespace infrapilot-preview
+```
+
+The command inspects the original namespace, owned Helm release, rollout,
+digest and health. A verified run becomes ready and starts its expiry.
+Incomplete outcomes are recorded under `deployment.result` as
+`needs_review`. The command never installs, modifies, or deletes a
+Kubernetes resource.
+
+## Submit a build to the dedicated Jenkins job
+
+Rerun `infrapilot init-db` after upgrading. Alongside the Jenkins settings,
+set `INFRAPILOT_JENKINS_REPOSITORY` to the job's fixed application repository
+in `OWNER/REPO` format. Point the adapter at a trusted build-only job with
+`GIT_COMMIT` and `INFRAPILOT_RUN_ID` string parameters. Configure the job
+to check out exactly `GIT_COMMIT`, and use a Jenkins identity permitted
+to queue that job. Use the report-producing stage from `examples/`.
+
+```sh
+infrapilot start-jenkins-build RUN_ID
+infrapilot status RUN_ID
+```
+
+A successful submission returns a queue receipt. Run
+`infrapilot sync-jenkins-build RUN_ID` to check whether the queue is waiting,
+was cancelled, or assigned a build. Once assigned and the build completes,
+run `infrapilot fetch-jenkins-build RUN_ID`. For queued runs, a manually
+supplied build number must match the saved assignment. If Jenkins no longer
+serves the queue item before its assignment is captured, inspect it in
+Jenkins. The command performs one check per invocation. If Jenkins times out or an interruption leaves the submission in
+`submitting` or `needs_review`, inspect the job for the run ID before taking
+further action. InfraPilot will not resubmit that run automatically.
+
+## Advance the Jenkins workflow with one command
+
+After updating the database with `infrapilot init-db`, invoke
+`infrapilot advance-jenkins RUN_ID` for a planned run. The first invocation
+queues a build. Later invocations check queue assignment and, once assigned,
+check the build and import its report when ready. This command runs one
+bounded check then returns. The output identifies the stage as queued,
+waiting, building, eligible, blocked, cancelled, build_failed, or
+needs_review. The existing deploy command remains an explicit operator
+step. An eligible result means verified evidence is available for it.

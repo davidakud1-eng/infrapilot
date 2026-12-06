@@ -1,0 +1,117 @@
+"""Record one Jenkins submission intent before making the external request."""
+
+import os
+
+from infrapilot.db import connect
+from infrapilot.jenkins import enqueue_build, jenkins_settings
+
+
+def start_jenkins(run_id):
+    base, job_url, auth = jenkins_settings()
+    repository = os.environ.get("INFRAPILOT_JENKINS_REPOSITORY", "")
+    if not repository:
+        raise ValueError("Configure the repository assigned to the Jenkins job.")
+
+    with connect() as conn:
+        run = conn.execute(
+            "SELECT request FROM runs WHERE id = %s AND status = 'planned' FOR UPDATE",
+            (run_id,),
+        ).fetchone()
+        if run is None:
+            raise ValueError("A planned run is required to start a Jenkins build.")
+        if run["request"]["repository"] != repository:
+            raise ValueError("The run repository does not match the configured Jenkins job.")
+        existing = conn.execute(
+            "SELECT status, queue_url FROM jenkins_submissions WHERE run_id = %s", (run_id,)
+        ).fetchone()
+        if existing:
+            if existing["status"] == "queued":
+                return existing
+            raise ValueError("A submission already exists. Inspect the Jenkins queue before proceeding.")
+        if conn.execute("SELECT 1 FROM ci_evidence WHERE run_id = %s", (run_id,)).fetchone():
+            raise ValueError("Build evidence is already recorded for this run.")
+        conn.execute(
+            """
+            INSERT INTO jenkins_submissions (run_id, status, job_url)
+            VALUES (%s, 'submitting', %s)
+            """,
+            (run_id, job_url),
+        )
+
+    # The committed intent survives a crash or timeout during the POST.
+    try:
+        queue_url = enqueue_build(base, job_url, auth, run_id, run["request"]["commit"])
+    except ValueError as error:
+        update_submission(run_id, "needs_review", detail=str(error))
+        raise
+    update_submission(run_id, "queued", queue_url=queue_url)
+    return {"status": "queued", "queue_url": queue_url}
+
+
+def update_submission(run_id, status, queue_url=None, detail=None):
+    with connect() as conn:
+        conn.execute(
+            """
+            UPDATE jenkins_submissions SET status = %s, queue_url = %s,
+                detail = %s, updated_at = now() WHERE run_id = %s
+            """,
+            (status, queue_url, detail, run_id),
+        )
+
+
+def sync_jenkins(run_id):
+    from infrapilot.jenkins import read_queue_item
+
+    base, job_url, auth = jenkins_settings()
+    with connect() as conn:
+        submission = conn.execute(
+            """
+            SELECT status, job_url, queue_url, queue_state, build_number
+            FROM jenkins_submissions WHERE run_id = %s
+            """,
+            (run_id,),
+        ).fetchone()
+    if not submission or submission["status"] != "queued":
+        raise ValueError("A saved Jenkins queue receipt is required.")
+    if submission["job_url"] != job_url:
+        raise ValueError("The configured Jenkins job differs from the submitted job.")
+    if submission["queue_state"] in {"assigned", "cancelled"}:
+        return submission["queue_state"], submission["build_number"]
+
+    queue_state, number = read_queue_item(base, job_url, auth, submission["queue_url"])
+    with connect() as conn:
+        row = conn.execute(
+            """
+            UPDATE jenkins_submissions
+            SET queue_state = %s, build_number = %s, updated_at = now()
+            WHERE run_id = %s AND (queue_state IS NULL OR queue_state = 'waiting')
+            RETURNING queue_state, build_number
+            """,
+            (queue_state, number, run_id),
+        ).fetchone()
+        if row is None:
+            row = conn.execute(
+                "SELECT queue_state, build_number FROM jenkins_submissions WHERE run_id = %s",
+                (run_id,),
+            ).fetchone()
+    return row["queue_state"], row["build_number"]
+
+
+def select_build(run_id, requested_number):
+    _, job_url, _ = jenkins_settings()
+    with connect() as conn:
+        submission = conn.execute(
+            "SELECT job_url, build_number FROM jenkins_submissions WHERE run_id = %s", (run_id,)
+        ).fetchone()
+    if submission is None:
+        if requested_number is None:
+            raise ValueError("Specify a build number for a run without a Jenkins submission.")
+        return requested_number
+    number = submission["build_number"]
+    if submission["job_url"] != job_url:
+        raise ValueError("The configured Jenkins job differs from the submitted job.")
+    if number is None:
+        raise ValueError("Run sync-jenkins-build to verify the assigned build first.")
+    if requested_number is not None and requested_number != number:
+        raise ValueError("The requested build number differs from the assigned Jenkins build.")
+    return number

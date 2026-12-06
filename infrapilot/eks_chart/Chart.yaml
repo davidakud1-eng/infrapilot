@@ -1,0 +1,5 @@
+apiVersion: v2
+name: infrapilot-java-preview
+description: Digest-pinned HTTP preview on a pre-existing Kubernetes namespace
+version: 0.1.0
+type: application

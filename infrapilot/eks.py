@@ -3,6 +3,7 @@
 import json
 import subprocess
 from pathlib import Path
+from urllib.parse import urlsplit
 
 from psycopg.types.json import Jsonb
 
@@ -14,10 +15,12 @@ from infrapilot.preview import command, lock_run, namespace_uid, record_result
 CHART = Path(__file__).parent / "eks_chart"
 
 
-def accepted_build(evidence, image_repository):
+def accepted_build(evidence, image_repository, kind_ci=False):
     if not evidence or evidence.get("provenance", {}).get("source") != "jenkins-api":
         raise ValueError("EKS deployment requires evidence fetched from Jenkins.")
     report = BuildReport.model_validate(evidence["report"])
+    if report.policy != ("local-jenkins" if kind_ci else None):
+        raise ValueError("Build report policy does not match this deployment target.")
     if report.provider != "jenkins" or not evaluate(report)["eligible"]:
         raise ValueError("EKS deployment requires passing build evidence.")
     if report.image.split("@", 1)[0] != image_repository:
@@ -25,19 +28,27 @@ def accepted_build(evidence, image_repository):
     return report
 
 
-def deploy_eks(run_id, context, namespace, image_repository):
+def deploy_eks(run_id, context, namespace, image_repository, *, kind_ci=False):
     validate_target(context, namespace)
-    if context.startswith("kind-"):
-        raise ValueError("Use an approved EKS context for this command.")
+    if kind_ci != context.startswith("kind-"):
+        raise ValueError("Use a kind context for local CI or an approved EKS context for cloud deployment.")
     release = f"preview-{run_id.hex}"
     with connect() as conn:
         lock_run(conn, run_id)
         row = conn.execute(
             "SELECT evidence FROM ci_evidence WHERE run_id = %s", (run_id,)
         ).fetchone()
-        report = accepted_build(row["evidence"] if row else None, image_repository)
+        report = accepted_build(row["evidence"] if row else None, image_repository, kind_ci)
+        if kind_ci:
+            server = command(
+                "kubectl", "--context", context, "config", "view", "--minify",
+                "-o", "jsonpath={.clusters[0].cluster.server}", timeout=10,
+            )
+            endpoint = urlsplit(server.strip())
+            if endpoint.scheme != "https" or endpoint.hostname not in {"127.0.0.1", "::1", "localhost"}:
+                raise ValueError("Local CI requires a loopback kind Kubernetes API endpoint.")
         target = {
-            "profile": "eks-java", "context": context, "namespace": namespace,
+            "profile": "kind-ci" if kind_ci else "eks-java", "context": context, "namespace": namespace,
             "release": release, "image": report.image,
             "namespace_uid": namespace_uid(context, namespace),
         }

@@ -14,6 +14,8 @@ db="infrapilot-db-$token"
 scratch=$(mktemp -d)
 export KUBECONFIG="$scratch/kubeconfig"
 api_pid=
+jenkins_pid=
+registry=""
 cluster_created=false
 db_created=false
 
@@ -27,11 +29,13 @@ teardown() {
             kubectl --context "kind-$cluster" -n infrapilot-preview get all >&2
         fi
     fi
+    if [[ -n "$jenkins_pid" ]]; then kill "$jenkins_pid"; wait "$jenkins_pid"; fi
+    if [[ -n "$registry" ]]; then docker rm -fv "$registry" >/dev/null; fi
+    if (( result != 0 )) && [[ -f "$scratch/jenkins.log" ]]; then tail -100 "$scratch/jenkins.log" >&2; fi
     if [[ -n "$api_pid" ]]; then kill "$api_pid"; wait "$api_pid"; fi
     if $cluster_created; then kind delete cluster --name "$cluster" --kubeconfig "$KUBECONFIG"; fi
     if $db_created; then docker rm -fv "$db" >/dev/null; fi
-    rm -f "$scratch/kubeconfig" "$scratch/api.log"
-    rmdir "$scratch"
+    rm -rf -- "$scratch"
     exit "$result"
 }
 trap teardown EXIT
@@ -51,4 +55,10 @@ api_port=$(python -c 'import socket; s=socket.socket(); s.bind(("127.0.0.1",0));
 export INFRAPILOT_API_URL="http://127.0.0.1:$api_port"
 python -m uvicorn infrapilot.api:app --host 127.0.0.1 --port "$api_port" >"$scratch/api.log" 2>&1 &
 api_pid=$!
-python scripts/check_preview.py
+if [[ ${1:-} == --jenkins ]]; then
+    registry="infrapilot-registry-$token"
+    source scripts/start-acceptance-jenkins.sh
+    python scripts/check_jenkins_kind.py
+else
+    python scripts/check_preview.py
+fi

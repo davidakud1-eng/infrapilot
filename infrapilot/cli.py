@@ -48,6 +48,7 @@ def main():
     producer.add_argument("--build-number", type=int, required=True)
     producer.add_argument("--image", required=True)
     producer.add_argument("--scanned-image", required=True)
+    producer.add_argument("--policy", choices=("local-jenkins",))
     producer.add_argument("--check", action="append", default=[])
     eks = commands.add_parser("deploy-eks")
     eks.add_argument("run_id", type=UUID)
@@ -64,6 +65,11 @@ def main():
     sync.add_argument("run_id", type=UUID)
     advance = commands.add_parser("advance-jenkins")
     advance.add_argument("run_id", type=UUID)
+    kind_ci = commands.add_parser("deploy-kind-ci")
+    kind_ci.add_argument("run_id", type=UUID)
+    kind_ci.add_argument("--context", required=True)
+    kind_ci.add_argument("--namespace", required=True)
+    kind_ci.add_argument("--image-repository", required=True)
     args = parser.parse_args()
 
     if args.command == "advance-jenkins":
@@ -108,13 +114,16 @@ def main():
         print(json.dumps(target, indent=2))
         return
 
-    if args.command == "deploy-eks":
+    if args.command in {"deploy-eks", "deploy-kind-ci"}:
         from infrapilot.eks import deploy_eks
 
         try:
-            target = deploy_eks(args.run_id, args.context, args.namespace, args.image_repository)
+            target = deploy_eks(
+                args.run_id, args.context, args.namespace, args.image_repository,
+                kind_ci=args.command == "deploy-kind-ci",
+            )
         except (ValueError, OSError, subprocess.SubprocessError) as error:
-            parser.exit(1, f"EKS deployment failed: {error}\n")
+            parser.exit(1, f"Deployment failed: {error}\n")
         print(json.dumps(target, indent=2))
         return
 
@@ -125,7 +134,7 @@ def main():
         try:
             report = make_report(
                 args.repository, args.commit, args.build_number,
-                args.image, args.scanned_image, args.check,
+                args.image, args.scanned_image, args.check, args.policy,
             )
         except ValueError as error:
             parser.exit(2, f"Invalid build report: {error}\n")

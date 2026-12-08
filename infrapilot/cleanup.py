@@ -6,7 +6,10 @@ from infrapilot.preview import NAMESPACE, cluster_uid, command, namespace_uid
 
 
 def cleanup_one(context, eks_namespace=None):
-    profile, namespace = ("eks-java", eks_namespace) if eks_namespace else ("local", NAMESPACE)
+    profile, namespace = "local", NAMESPACE
+    if eks_namespace:
+        profile = "kind-ci" if context.startswith("kind-") else "eks-java"
+        namespace = eks_namespace
     # Keep a session-level lock while Helm runs. A stopped worker releases
     # the lock through its database connection, so another worker can retry.
     with connect() as conn:
@@ -62,9 +65,9 @@ def remove_release(run_id, context, target):
     if target.get("context") != context or target.get("release") != release:
         raise ValueError("Recorded target does not match the preview's release.")
     resources = [f"deployment/{release}", f"service/{release}"]
-    if target.get("profile") == "eks-java":
+    if target.get("profile") in {"eks-java", "kind-ci"}:
         if target.get("namespace_uid") != namespace_uid(context, namespace):
-            raise ValueError("Namespace identity differs from the recorded EKS deployment target.")
+            raise ValueError("Namespace identity differs from the recorded deployment target.")
     else:
         if namespace != NAMESPACE or target.get("cluster_uid") != cluster_uid(context):
             raise ValueError("Local cluster identity differs from the recorded deployment target.")

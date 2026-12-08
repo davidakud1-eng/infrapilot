@@ -1,0 +1,47 @@
+name: Jenkins to kind acceptance
+
+on:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  jenkins-kind:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 25
+    steps:
+      - name: Check out InfraPilot
+        uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683 # v4.2.2
+        with:
+          persist-credentials: false
+
+      - name: Set up Python environment
+        run: |
+          python3 -m venv "$RUNNER_TEMP/infrapilot-venv"
+          "$RUNNER_TEMP/infrapilot-venv/bin/python" -m pip install .
+          echo "$RUNNER_TEMP/infrapilot-venv/bin" >> "$GITHUB_PATH"
+
+      - name: Record runner tool versions
+        shell: bash
+        run: |
+          echo "JAVA_HOME=$JAVA_HOME_21_X64" >> "$GITHUB_ENV"
+          echo "$JAVA_HOME_21_X64/bin" >> "$GITHUB_PATH"
+          docker version
+          kind version
+          kubectl version --client
+          helm version
+          "$JAVA_HOME_21_X64/bin/java" -version
+
+      - name: Run the live acceptance check
+        shell: bash
+        run: bash scripts/accept-kind.sh --jenkins 2>&1 | tee acceptance.log
+
+      - name: Upload acceptance log
+        if: always()
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
+        with:
+          name: jenkins-kind-acceptance
+          path: acceptance.log
+          if-no-files-found: ignore
+          retention-days: 7

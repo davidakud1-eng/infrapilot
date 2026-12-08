@@ -1,0 +1,23 @@
+#!/usr/bin/env bash
+set -euo pipefail
+test "$GIT_COMMIT" = "$INFRAPILOT_ACCEPTANCE_COMMIT"
+git init source
+git -C source fetch --depth=1 https://github.com/davidakud1-eng/dp-mywebapp.git "$GIT_COMMIT"
+git -C source checkout --detach FETCH_HEAD
+test "$(git -C source rev-parse HEAD)" = "$GIT_COMMIT"
+mvn -B -f source/pom.xml verify
+test -s source/target/site/jacoco/jacoco.xml
+
+tag="$INFRAPILOT_ACCEPTANCE_IMAGE:$BUILD_NUMBER"
+docker build -t "$tag" source
+docker push "$tag"
+image=$(docker image inspect "$tag" --format '{{range .RepoDigests}}{{println .}}{{end}}' |
+    grep -F "$INFRAPILOT_ACCEPTANCE_IMAGE@sha256:")
+docker run --rm --network host aquasec/trivy:0.65.0 image \
+    --image-src remote --insecure --exit-code 1 --severity CRITICAL --ignore-unfixed "$image"
+
+python -m infrapilot.cli make-jenkins-report --policy local-jenkins \
+    --repository "$INFRAPILOT_JENKINS_REPOSITORY" --commit "$GIT_COMMIT" \
+    --build-number "$BUILD_NUMBER" --image "$image" --scanned-image "$image" \
+    --check tests=pass --check jacoco=pass --check image_scan=pass \
+    > infrapilot-build-report.json

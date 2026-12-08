@@ -267,3 +267,21 @@ bounded check then returns. The output identifies the stage as queued,
 waiting, building, eligible, blocked, cancelled, build_failed, or
 needs_review. The existing deploy command remains an explicit operator
 step. An eligible result means verified evidence is available for it.
+
+## Run Jenkins to Kubernetes without AWS
+
+From GitHub Actions, select **Jenkins to kind acceptance**, then **Run
+workflow** on main. It uses a disposable GitHub-hosted Linux runner and
+requires no AWS, Jenkins, or registry secrets. It starts kind,
+PostgreSQL, a local registry, and an HTTPS Jenkins controller. Jenkins
+builds a pinned commit of `davidakud1-eng/dp-mywebapp` with Java 21 and
+Maven, verifies JaCoCo output, then scans the published image by digest
+with Trivy. The demo blocks fixable critical image findings. It fails
+if a required tool or dependency is unavailable.
+
+The `local-jenkins` policy requires tests, JaCoCo, and image scan evidence.
+Sonar and Snyk are outside this profile. The EKS path continues to require
+its original policy and rejects reports marked `local-jenkins`. A passing
+local report goes through the real Jenkins adapter and Helm kind deployment.
+The check verifies the Java health endpoint, expires the release, and
+checks that the neighboring sample still responds.

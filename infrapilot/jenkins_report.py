@@ -3,7 +3,7 @@
 from infrapilot.evidence import BuildReport, REQUIRED_CHECKS
 
 
-def make_report(repository, commit, build_number, image, scanned_image, results):
+def make_report(repository, commit, build_number, image, scanned_image, results, policy=None):
     if build_number < 1:
         raise ValueError("The Jenkins build number must be positive.")
 
@@ -21,6 +21,7 @@ def make_report(repository, commit, build_number, image, scanned_image, results)
 
     return BuildReport.model_validate({
         "schema_version": 1,
+        "policy": policy,
         "provider": "jenkins",
         "build_id": str(build_number),
         "repository": repository,

@@ -190,3 +190,16 @@ later checks can report it from PostgreSQL. A successful build goes
 through report validation and records its release decision. The command
 stops at that decision. EKS deployment still needs a separate command
 with the approved cluster, namespace, and image repository.
+
+## 19. Run real Jenkins and Kubernetes on one runner
+
+The manual Jenkins-to-kind workflow brings up the existing disposable
+API, database and kind cluster, then adds a registry and Jenkins server.
+`start-acceptance-jenkins.sh` configures the registry mirror inside kind,
+sets up a short-lived TLS certificate, and starts Jenkins. The Groovy
+bootstrap creates one authenticated build job for the pinned Java commit.
+The job builds the JAR and container, runs the required checks, and
+archives an image digest report. InfraPilot queues and polls the real job,
+fetches the report, and deploys the reported digest to the cluster. The
+test exercises verification and scoped cleanup. The local evidence
+profile is rejected by the EKS deploy command.

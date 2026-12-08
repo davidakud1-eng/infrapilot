@@ -10,7 +10,8 @@ test -s source/target/site/jacoco/jacoco.xml
 
 tag="$INFRAPILOT_ACCEPTANCE_IMAGE:$BUILD_NUMBER"
 docker build -t "$tag" source
-# Publish from the runner's network namespace, where the registry listens.
+# Confirm the registry is reachable from inside the Jenkins build before publishing.
+curl -fsS --max-time 5 "http://${INFRAPILOT_ACCEPTANCE_IMAGE%%/*}/v2/" >/dev/null
 docker save -o candidate-image.tar "$tag"
 skopeo copy --dest-tls-verify=false --digestfile candidate-image.digest \
     docker-archive:candidate-image.tar "docker://$tag"

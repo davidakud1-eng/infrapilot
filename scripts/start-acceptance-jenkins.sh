@@ -1,8 +1,12 @@
 # Sourced by accept-kind.sh, which owns teardown.
 for tool in java keytool mvn curl git skopeo trivy; do command -v "$tool" >/dev/null; done
-docker run -d --name "$registry" -p 127.0.0.1::5000 registry:2 >/dev/null
-registry_port=$(docker port "$registry" 5000/tcp | cut -d: -f2)
-registry_address="127.0.0.1:$registry_port"
+docker run -d --name "$registry" --network kind registry:2 >/dev/null
+registry_ip=$(docker inspect --format '{{(index .NetworkSettings.Networks "kind").IPAddress}}' "$registry")
+if [[ ! "$registry_ip" =~ ^[0-9]+(\.[0-9]+){3}$ ]]; then
+    echo "No IPv4 address assigned to the registry on the kind network" >&2
+    exit 1
+fi
+registry_address="$registry_ip:5000"
 for ((attempt=0; attempt<15; attempt++)); do
     if curl -fsS --max-time 2 "http://$registry_address/v2/" >/dev/null 2>&1; then
         break
@@ -10,11 +14,10 @@ for ((attempt=0; attempt<15; attempt++)); do
     sleep 1
 done
 curl -fsS --max-time 2 "http://$registry_address/v2/" >/dev/null
-docker network connect kind "$registry"
 for node in $(kind get nodes --name "$cluster"); do
     folder="/etc/containerd/certs.d/$registry_address"
     docker exec "$node" mkdir -p "$folder"
-    printf '[host."http://%s:5000"]\n' "$registry" | docker exec -i "$node" sh -c "cat > '$folder/hosts.toml'"
+    printf '[host."http://%s"]\n' "$registry_address" | docker exec -i "$node" sh -c "cat > '$folder/hosts.toml'"
 done
 export INFRAPILOT_ACCEPTANCE_IMAGE="$registry_address/infrapilot/payments"
 export INFRAPILOT_ACCEPTANCE_COMMIT=d5737fe5fad5fcba563a0a655548977930af9bf5

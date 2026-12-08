@@ -37,7 +37,13 @@ teardown() {
         fi
     fi
     if [[ -n "$jenkins_pid" ]]; then kill "$jenkins_pid"; wait "$jenkins_pid"; fi
-    if [[ -n "$registry" ]]; then docker rm -fv "$registry" >/dev/null; fi
+    if [[ -n "$registry" ]]; then
+        if (( result != 0 )); then
+            docker inspect --format '{{json .State}} {{json .NetworkSettings.Networks}}' "$registry" >&2
+            docker logs --tail 50 "$registry" >&2
+        fi
+        docker rm -fv "$registry" >/dev/null
+    fi
     if (( result != 0 )) && [[ -f "$scratch/jenkins.log" ]]; then tail -100 "$scratch/jenkins.log" >&2; fi
     if [[ -n "$api_pid" ]]; then kill "$api_pid"; wait "$api_pid"; fi
     if $cluster_created; then kind delete cluster --name "$cluster" --kubeconfig "$KUBECONFIG"; fi

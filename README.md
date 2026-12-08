@@ -285,3 +285,14 @@ its original policy and rejects reports marked `local-jenkins`. A passing
 local report goes through the real Jenkins adapter and Helm kind deployment.
 The check verifies the Java health endpoint, expires the release, and
 checks that the neighboring sample still responds.
+
+## Inspect a run in the dashboard
+
+With the local API running, open http://127.0.0.1:8000/dashboard.
+The dashboard lists the latest 30 runs. Select a run or enter its full ID
+to inspect the request, Jenkins status, CI evidence, deployment and
+cleanup. Select **Refresh** to reload saved progress. Run IDs in the page
+URL can be reopened on the same local InfraPilot instance.
+
+The dashboard is read-only. Run submission and operator commands remain
+in the CLI. Use the same loopback-only API setup described above.

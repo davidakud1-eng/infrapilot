@@ -12,4 +12,4 @@ dependencies = ["fastapi>=0.115,<1", "uvicorn>=0.34,<1", "psycopg[binary]>=3.2,<
 infrapilot = "infrapilot.cli:main"
 
 [tool.setuptools.package-data]
-infrapilot = ["schema.sql", "chart/*.yaml", "chart/templates/*.yaml", "eks_chart/*.yaml", "eks_chart/templates/*.yaml"]
+infrapilot = ["schema.sql", "chart/*.yaml", "chart/templates/*.yaml", "eks_chart/*.yaml", "eks_chart/templates/*.yaml", "dashboard/*.html", "dashboard/*.css", "dashboard/*.js"]

@@ -1,0 +1,35 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>Preview runs · InfraPilot</title>
+  <link rel="stylesheet" href="/dashboard/assets/dashboard.css">
+  <script defer src="/dashboard/assets/dashboard.js"></script>
+</head>
+<body>
+  <header class="top"><div class="wrap brand"><span class="mark" aria-hidden="true">IP</span> InfraPilot</div></header>
+  <main class="wrap">
+    <div class="page-head">
+      <div><h1>Preview runs</h1><p>Follow builds, deployments, and cleanup.</p></div>
+      <button id="refresh" type="button">Refresh</button>
+    </div>
+    <p id="notice" role="status"></p>
+    <div class="layout">
+      <section class="panel" aria-labelledby="recent">
+        <div class="section-head"><h2 id="recent">Recent runs</h2></div>
+        <form id="lookup">
+          <label for="run-id">Find a run by ID</label>
+          <div class="lookup"><input id="run-id" name="run" required spellcheck="false" autocomplete="off"><button type="submit">Open</button></div>
+        </form>
+        <ul id="runs" aria-label="Recent runs"></ul>
+      </section>
+      <section class="panel details" id="details" aria-labelledby="details-title">
+        <h2 id="details-title">Run details</h2>
+        <p id="placeholder">Select a run to see its evidence.</p>
+        <div id="content"></div>
+      </section>
+    </div>
+  </main>
+</body>
+</html>

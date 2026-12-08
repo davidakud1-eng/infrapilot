@@ -52,3 +52,5 @@ ALTER TABLE jenkins_submissions
         CHECK (queue_state IN ('waiting', 'cancelled', 'assigned'));
 
 ALTER TABLE jenkins_submissions ADD COLUMN IF NOT EXISTS build_result text;
+
+CREATE INDEX IF NOT EXISTS runs_by_creation ON runs (created_at DESC, id DESC);

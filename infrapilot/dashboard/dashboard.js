@@ -1,0 +1,155 @@
+"use strict";
+
+const runsElement = document.querySelector("#runs");
+const content = document.querySelector("#content");
+const title = document.querySelector("#details-title");
+const placeholder = document.querySelector("#placeholder");
+const notice = document.querySelector("#notice");
+const input = document.querySelector("#run-id");
+let selected = new URLSearchParams(location.search).get("run");
+let refreshVersion = 0;
+
+function node(tag, text, className) {
+  const element = document.createElement(tag);
+  if (text !== undefined) element.textContent = text;
+  if (className) element.className = className;
+  return element;
+}
+
+function badge(text, tone = "") {
+  return node("span", text, `badge ${tone}`);
+}
+
+function time(value) {
+  return value ? new Date(value).toLocaleString() : "—";
+}
+
+function summary(run) {
+  if (run.recovery_status === "needs_review") return ["Recovery needs review", "bad"];
+  if (run.cleanup_status === "cleaned") return ["Cleaned up", "good"];
+  if (run.cleanup_status === "failed") return ["Cleanup failed", "bad"];
+  if (run.cleanup_status === "cleaning") return ["Cleaning up"];
+  if (run.deployment_status === "ready") return ["Ready", "good"];
+  if (run.deployment_status === "failed") return ["Deployment failed", "bad"];
+  if (run.deployment_status === "deploying") return ["Deploying"];
+  if (run.eligible === true) return ["Eligible", "good"];
+  if (run.eligible === false) return ["Release blocked", "bad"];
+  if (run.build_result) return ["Build failed", "bad"];
+  if (run.queue_state === "cancelled") return ["Build cancelled", "bad"];
+  if (run.submission_status === "needs_review") return ["Submission needs review", "bad"];
+  if (run.queue_state === "assigned") return ["Build assigned"];
+  if (run.submission_status === "queued") return ["Build queued"];
+  return [run.status === "planned" ? "Planned" : "Request queued"];
+}
+
+function renderList(runs) {
+  runsElement.replaceChildren();
+  if (!runs.length) runsElement.append(node("li", "No runs yet.", "empty"));
+  for (const run of runs) {
+    const item = node("li");
+    const button = node("button", run.repository, "run");
+    button.type = "button";
+    button.setAttribute("aria-current", String(run.id === selected));
+    button.append(node("span", `${run.commit.slice(0, 8)} · ${time(run.created_at)}`, "meta"));
+    button.append(badge(...summary(run)));
+    button.addEventListener("click", () => openRun(run.id));
+    item.append(button);
+    runsElement.append(item);
+  }
+}
+
+function section(name, fields, statusBadge) {
+  const panel = node("section");
+  panel.append(node("h3", name));
+  if (statusBadge) panel.append(statusBadge);
+  const list = node("dl");
+  for (const [label, value] of fields) {
+    if (value === undefined || value === null || value === "") continue;
+    list.append(node("dt", label), node("dd", String(value)));
+  }
+  if (list.childElementCount) panel.append(list);
+  content.append(panel);
+}
+
+function renderDetails(run) {
+  title.textContent = run.request.repository;
+  placeholder.hidden = true;
+  content.replaceChildren();
+  const build = run.jenkins_submission;
+  const evidence = run.build_evidence;
+  const report = evidence?.report;
+  const deployment = run.deployment;
+  const target = deployment?.target;
+  section("Request", [
+    ["Run ID", run.id], ["Commit", run.request.commit], ["Requested", time(run.created_at)],
+    ["Duration", `${run.request.expires_in_hours} hours`],
+  ], badge(run.status));
+  section("Jenkins", [
+    ["Queue state", build?.queue_state], ["Build number", build?.build_number ?? report?.build_id],
+    ["Result", build?.build_result], ["Detail", build?.detail],
+    ["Build URL", evidence?.provenance?.build_url],
+  ], badge(build?.status ?? (report?.provider === "jenkins" ? "Evidence recorded" : "No submission")));
+  section("Release evidence", [
+    ["Demo gate", run.plan?.release_gate?.outcome],
+    ["Policy", report ? report.policy ?? "Default" : null],
+    ["Image", report?.image],
+    ...Object.entries(report?.checks ?? {}).map(([key, value]) => [key, value.outcome]),
+    ...Object.entries(evidence?.decision?.blockers ?? {}).map(([key, value]) => [`Blocked: ${key}`, value]),
+  ], evidence ? badge(evidence.decision.eligible ? "Eligible" : "Blocked", evidence.decision.eligible ? "good" : "bad") : badge("No CI evidence"));
+  section("Deployment and cleanup", [
+    ["Context", target?.context], ["Namespace", target?.namespace], ["Release", target?.release],
+    ["Deployed image", target?.image],
+    ...Object.entries(deployment?.result ?? {}),
+    ["Expires", deployment?.expires_at ? time(deployment.expires_at) : null],
+    ["Cleanup", deployment?.cleanup_status], ["Cleanup error", deployment?.cleanup_error],
+  ], badge(deployment?.status ?? "No deployment", deployment?.status === "ready" ? "good" : deployment?.status === "failed" ? "bad" : ""));
+}
+
+async function get(path) {
+  const response = await fetch(path, { cache: "no-store" });
+  if (response.status === 404) throw new Error("Run not found.");
+  if (!response.ok) throw new Error(`Request failed (HTTP ${response.status}).`);
+  return response.json();
+}
+
+async function refresh() {
+  const version = ++refreshVersion;
+  notice.textContent = "Loading runs…";
+  try {
+    const runs = await get("/runs?limit=30");
+    if (version !== refreshVersion) return;
+    selected ??= runs[0]?.id ?? null;
+    renderList(runs);
+    if (selected) {
+      const run = await get(`/runs/${encodeURIComponent(selected)}`);
+      if (version !== refreshVersion) return;
+      renderDetails(run);
+    }
+    notice.textContent = `Updated ${new Date().toLocaleTimeString()}`;
+  } catch (error) {
+    if (version === refreshVersion) notice.textContent = error.message;
+  }
+}
+
+function openRun(runId) {
+  selected = runId;
+  const url = new URL(location.href);
+  url.searchParams.set("run", selected);
+  history.replaceState(null, "", url);
+  title.textContent = "Run details";
+  placeholder.hidden = true;
+  content.replaceChildren();
+  refresh();
+}
+
+document.querySelector("#lookup").addEventListener("submit", (event) => {
+  event.preventDefault();
+  const value = input.value.trim();
+  if (!/^[a-f0-9]{8}(?:-[a-f0-9]{4}){3}-[a-f0-9]{12}$/i.test(value)) {
+    notice.textContent = "Enter the full run ID.";
+    return;
+  }
+  openRun(value);
+});
+document.querySelector("#refresh").addEventListener("click", refresh);
+refresh();

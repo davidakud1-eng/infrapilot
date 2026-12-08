@@ -203,3 +203,13 @@ archives an image digest report. InfraPilot queues and polls the real job,
 fetches the report, and deploys the reported digest to the cluster. The
 test exercises verification and scoped cleanup. The local evidence
 profile is rejected by the EKS deploy command.
+
+## 20. Read a run in the dashboard
+
+FastAPI serves the dashboard at `/dashboard`. The browser reads a bounded,
+newest-first list from `GET /runs`. Selecting a run calls the same
+`GET /runs/{run_id}` route the CLI uses. The page reads the saved request,
+Jenkins submission, policy results, deployment and expiry. It displays
+missing evidence as pending work or an absent record. It never infers a
+successful release from a planned request. Refresh reads PostgreSQL again
+through the API. The dashboard has no controls that mutate a run.

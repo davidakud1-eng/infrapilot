@@ -1,13 +1,23 @@
+from pathlib import Path
 from typing import Annotated, Literal
 from uuid import UUID, uuid4
 
-from fastapi import FastAPI, Header, HTTPException, Response
+from fastapi import FastAPI, Header, HTTPException, Query, Response
+from fastapi.responses import FileResponse
+from fastapi.staticfiles import StaticFiles
 from psycopg.types.json import Jsonb
 from pydantic import BaseModel, ConfigDict, Field
 
 from infrapilot.db import connect
 
 app = FastAPI(title="InfraPilot")
+DASHBOARD = Path(__file__).parent / "dashboard"
+app.mount("/dashboard/assets", StaticFiles(directory=DASHBOARD), name="dashboard-assets")
+
+
+@app.get("/dashboard", include_in_schema=False)
+def dashboard():
+    return FileResponse(DASHBOARD / "index.html", media_type="text/html")
 
 
 class PreviewRequest(BaseModel):
@@ -46,6 +56,28 @@ def submit(
                 raise HTTPException(409, "Idempotency key already used for a different request")
     response.headers["Location"] = f"/runs/{row['id']}"
     return public_run(row)
+
+
+@app.get("/runs")
+def list_runs(limit: Annotated[int, Query(ge=1, le=100)] = 30):
+    with connect() as conn:
+        return conn.execute(
+            """
+            SELECT runs.id, runs.request->>'repository' AS repository,
+                   runs.request->>'commit' AS commit, runs.status, runs.created_at,
+                   deployment.status AS deployment_status, deployment.cleanup_status,
+                   deployment.result->>'recovery' AS recovery_status,
+                   submission.status AS submission_status, submission.queue_state,
+                   submission.build_result,
+                   build.evidence->'decision'->'eligible' AS eligible
+            FROM runs
+            LEFT JOIN preview_deployments AS deployment ON deployment.run_id = runs.id
+            LEFT JOIN jenkins_submissions AS submission ON submission.run_id = runs.id
+            LEFT JOIN ci_evidence AS build ON build.run_id = runs.id
+            ORDER BY runs.created_at DESC, runs.id DESC LIMIT %s
+            """,
+            (limit,),
+        ).fetchall()
 
 
 @app.get("/runs/{run_id}")

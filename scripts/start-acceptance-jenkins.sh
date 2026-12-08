@@ -1,4 +1,9 @@
 # Sourced by accept-kind.sh, which owns teardown.
+if [[ ! "${INFRAPILOT_ACCEPTANCE_COMMIT:-}" =~ ^[0-9a-f]{40}$ ]]; then
+    echo "Provide the full 40-character dp-mywebapp commit SHA." >&2
+    exit 1
+fi
+export INFRAPILOT_ACCEPTANCE_COMMIT
 for tool in java keytool mvn curl git skopeo trivy; do command -v "$tool" >/dev/null; done
 docker run -d --name "$registry" --network kind registry:2 >/dev/null
 registry_ip=$(docker inspect --format '{{(index .NetworkSettings.Networks "kind").IPAddress}}' "$registry")
@@ -20,7 +25,6 @@ for node in $(kind get nodes --name "$cluster"); do
     printf '[host."http://%s"]\n' "$registry_address" | docker exec -i "$node" sh -c "cat > '$folder/hosts.toml'"
 done
 export INFRAPILOT_ACCEPTANCE_IMAGE="$registry_address/infrapilot/payments"
-export INFRAPILOT_ACCEPTANCE_COMMIT=d5737fe5fad5fcba563a0a655548977930af9bf5
 export INFRAPILOT_JENKINS_REPOSITORY=davidakud1-eng/dp-mywebapp
 export INFRAPILOT_JENKINS_USER=infrapilot
 export INFRAPILOT_JENKINS_JOB=preview-build

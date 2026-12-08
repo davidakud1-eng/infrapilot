@@ -2,6 +2,11 @@ name: Jenkins to kind acceptance
 
 on:
   workflow_dispatch:
+    inputs:
+      app_commit:
+        description: Full commit SHA from davidakud1-eng/dp-mywebapp
+        required: true
+        type: string
 
 permissions:
   contents: read
@@ -48,6 +53,8 @@ jobs:
           echo "$RUNNER_TEMP/infrapilot-bin" >> "$GITHUB_PATH"
 
       - name: Run the live acceptance check
+        env:
+          INFRAPILOT_ACCEPTANCE_COMMIT: ${{ inputs.app_commit }}
         shell: bash
         run: bash scripts/accept-kind.sh --jenkins 2>&1 | tee acceptance.log
 

@@ -213,3 +213,14 @@ Jenkins submission, policy results, deployment and expiry. It displays
 missing evidence as pending work or an absent record. It never infers a
 successful release from a planned request. Refresh reads PostgreSQL again
 through the API. The dashboard has no controls that mutate a run.
+
+## 21. Let the worker carry a preview from request to expiry
+
+A request with `--profile jenkins-kind` opts into automatic execution.
+The worker saves the selected context, namespace and registry repository in
+the run. It calls the existing Jenkins workflow until evidence is eligible.
+Then it calls the existing digest-pinned deployment path. A worker restart
+uses the saved submission and deployment records. An interrupted deployment
+is inspected through recovery, and uncertainty appears on the dashboard as
+`needs_review`. The same worker checks for expired releases in its namespace.
+The browser refreshes workflow state from the existing API.

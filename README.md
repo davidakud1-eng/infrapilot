@@ -296,3 +296,21 @@ URL can be reopened on the same local InfraPilot instance.
 
 The dashboard is read-only. Run submission and operator commands remain
 in the CLI. Use the same loopback-only API setup described above.
+
+## Submit one automated Jenkins preview
+
+With the Jenkins and kind settings from the live acceptance workflow,
+initialize the updated schema, then start the worker for that local target:
+
+```sh
+infrapilot init-db
+infrapilot worker-jenkins-kind --context kind-infrapilot --namespace infrapilot-preview \
+  --image-repository 172.18.0.3:5000/infrapilot/payments
+```
+
+Use your test registry's actual image repository. In another terminal, submit
+one request using `infrapilot submit OWNER/REPO FULL_SHA --profile jenkins-kind`.
+The default submit profile still uses the original local demo flow. The
+dashboard refreshes active runs every five seconds. The Jenkins-to-kind
+acceptance workflow provisions its own services, submits the real Java
+commit, and verifies a worker restart, digest, health, and cleanup.

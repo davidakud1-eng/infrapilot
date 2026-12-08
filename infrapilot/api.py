@@ -27,7 +27,7 @@ class PreviewRequest(BaseModel):
         max_length=180, pattern=r"^[A-Za-z0-9_-]+/[A-Za-z0-9_.-]+$"
     )
     commit: str = Field(pattern=r"^[0-9a-f]{40}$")
-    profile: Literal["local-preview"] = "local-preview"
+    profile: Literal["local-preview", "jenkins-kind"] = "local-preview"
     expires_in_hours: int = Field(default=8, ge=1, le=24)
 
 
@@ -65,6 +65,7 @@ def list_runs(limit: Annotated[int, Query(ge=1, le=100)] = 30):
             """
             SELECT runs.id, runs.request->>'repository' AS repository,
                    runs.request->>'commit' AS commit, runs.status, runs.created_at,
+                   runs.automation->>'stage' AS automation_stage,
                    deployment.status AS deployment_status, deployment.cleanup_status,
                    deployment.result->>'recovery' AS recovery_status,
                    submission.status AS submission_status, submission.queue_state,

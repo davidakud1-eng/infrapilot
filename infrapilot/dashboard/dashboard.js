@@ -8,6 +8,12 @@ const notice = document.querySelector("#notice");
 const input = document.querySelector("#run-id");
 let selected = new URLSearchParams(location.search).get("run");
 let refreshVersion = 0;
+let listSnapshot = "";
+const automationLabels = {
+  queued: "Build queued", waiting: "Waiting for Jenkins", building: "Building",
+  blocked: "Release blocked", cancelled: "Build cancelled", build_failed: "Build failed",
+  needs_review: "Needs review", deployment_failed: "Deployment failed", deploying: "Deploying",
+};
 
 function node(tag, text, className) {
   const element = document.createElement(tag);
@@ -29,6 +35,11 @@ function summary(run) {
   if (run.cleanup_status === "cleaned") return ["Cleaned up", "good"];
   if (run.cleanup_status === "failed") return ["Cleanup failed", "bad"];
   if (run.cleanup_status === "cleaning") return ["Cleaning up"];
+  if (automationLabels[run.automation_stage]) {
+    const stage = run.automation_stage;
+    const tone = ["blocked", "cancelled", "build_failed", "needs_review", "deployment_failed"].includes(stage) ? "bad" : "";
+    return [automationLabels[stage], tone];
+  }
   if (run.deployment_status === "ready") return ["Ready", "good"];
   if (run.deployment_status === "failed") return ["Deployment failed", "bad"];
   if (run.deployment_status === "deploying") return ["Deploying"];
@@ -84,6 +95,9 @@ function renderDetails(run) {
     ["Run ID", run.id], ["Commit", run.request.commit], ["Requested", time(run.created_at)],
     ["Duration", `${run.request.expires_in_hours} hours`],
   ], badge(run.status));
+  if (run.automation) {
+    section("Workflow", [["Detail", run.automation.detail]], badge(automationLabels[run.automation.stage] ?? run.automation.stage));
+  }
   section("Jenkins", [
     ["Queue state", build?.queue_state], ["Build number", build?.build_number ?? report?.build_id],
     ["Result", build?.build_result], ["Detail", build?.detail],
@@ -119,7 +133,11 @@ async function refresh() {
     const runs = await get("/runs?limit=30");
     if (version !== refreshVersion) return;
     selected ??= runs[0]?.id ?? null;
-    renderList(runs);
+    const snapshot = JSON.stringify([selected, runs]);
+    if (snapshot !== listSnapshot) {
+      renderList(runs);
+      listSnapshot = snapshot;
+    }
     if (selected) {
       const run = await get(`/runs/${encodeURIComponent(selected)}`);
       if (version !== refreshVersion) return;
@@ -153,3 +171,7 @@ document.querySelector("#lookup").addEventListener("submit", (event) => {
 });
 document.querySelector("#refresh").addEventListener("click", refresh);
 refresh();
+
+setInterval(() => {
+  if (!document.hidden && !notice.textContent.startsWith("Loading")) refresh();
+}, 5000);

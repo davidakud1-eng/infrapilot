@@ -25,6 +25,7 @@ def main():
     submit.add_argument("commit")
     submit.add_argument("--expires-in-hours", type=int, default=8)
     submit.add_argument("--key")
+    submit.add_argument("--profile", choices=("local-preview", "jenkins-kind"), default="local-preview")
     status = commands.add_parser("status")
     status.add_argument("run_id", type=UUID)
     deploy = commands.add_parser("deploy-local")
@@ -70,7 +71,26 @@ def main():
     kind_ci.add_argument("--context", required=True)
     kind_ci.add_argument("--namespace", required=True)
     kind_ci.add_argument("--image-repository", required=True)
+    preview_worker = commands.add_parser("worker-jenkins-kind")
+    preview_worker.add_argument("--context", required=True)
+    preview_worker.add_argument("--namespace", required=True)
+    preview_worker.add_argument("--image-repository", required=True)
+    preview_worker.add_argument("--once", action="store_true")
     args = parser.parse_args()
+
+    if args.command == "worker-jenkins-kind":
+        from infrapilot.automation import tick_preview, validate_configuration
+
+        try:
+            validate_configuration(args.context, args.namespace)
+        except ValueError as error:
+            parser.error(str(error))
+        while True:
+            tick_preview(args.context, args.namespace, args.image_repository)
+            if args.once:
+                return
+            import time
+            time.sleep(4)
 
     if args.command == "advance-jenkins":
         from infrapilot.jenkins_flow import advance_jenkins
@@ -237,6 +257,7 @@ def main():
             "repository": args.repository,
             "commit": args.commit,
             "expires_in_hours": args.expires_in_hours,
+            "profile": args.profile,
         }
         request = Request(
             base_url + "/runs",

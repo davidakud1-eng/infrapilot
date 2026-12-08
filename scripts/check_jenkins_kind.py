@@ -2,10 +2,11 @@
 
 import json
 import os
+import subprocess
+import sys
 import time
 
 from check_preview import CONTEXT, api_ready, cli, deployment, plan, require, wait_for
-from infrapilot.cleanup import cleanup_one
 from infrapilot.db import connect, initialize
 from urllib.error import URLError
 from infrapilot.preview import check_endpoint
@@ -23,32 +24,52 @@ def main():
     cli("deploy-local", neighbor, "--context", CONTEXT)
     commit = os.environ["INFRAPILOT_ACCEPTANCE_COMMIT"]
     repo = os.environ["INFRAPILOT_JENKINS_REPOSITORY"]
-    run = json.loads(cli("submit", repo, commit, "--key", "jenkins-java").stdout)["id"]
-    cli("worker", "--once")
+    run = json.loads(cli(
+        "submit", repo, commit, "--profile", "jenkins-kind", "--key", "jenkins-java"
+    ).stdout)["id"]
+    worker = (
+        "worker-jenkins-kind", "--context", CONTEXT, "--namespace", NAMESPACE,
+        "--image-repository", os.environ["INFRAPILOT_ACCEPTANCE_IMAGE"],
+    )
 
-    deadline = time.monotonic() + 600
-    while True:
-        result = json.loads(cli("advance-jenkins", run).stdout)
-        print(f"Jenkins stage: {result['stage']}", flush=True)
-        if result["stage"] == "eligible":
-            break
-        require(time.monotonic() < deadline, "Jenkins build exceeded its time limit")
-        time.sleep(4)
-
-    image_repo = os.environ["INFRAPILOT_ACCEPTANCE_IMAGE"]
-    cli("deploy-kind-ci", run, "--context", CONTEXT, "--namespace", NAMESPACE,
-        "--image-repository", image_repo)
-    status = json.loads(cli("status", run).stdout)
-    require(status["deployment"]["status"] == "ready", "Java preview did not become ready")
-    require(status["deployment"]["target"]["image"] == status["build_evidence"]["report"]["image"],
-            "The deployed image and Jenkins evidence differ")
-
-    with connect() as conn:
-        conn.execute("UPDATE preview_deployments SET expires_at = now() WHERE run_id = %s", (UUID(run),))
-    require(cleanup_one(CONTEXT, NAMESPACE), "Worker did not pick up expired release")
-    require(deployment(run)["cleanup_status"] == "cleaned", "Java preview cleanup did not verify")
+    # The first process exits after submission. The next one resumes the saved run.
+    cli(*worker, "--once")
+    queued = json.loads(cli("status", run).stdout)
+    require(queued["automation"]["stage"] == "queued", f"Build was not queued: {queued}")
+    receipt = queued["jenkins_submission"]["queue_url"]
+    process = subprocess.Popen([sys.executable, "-m", "infrapilot.cli", *worker])
+    try:
+        status = wait_for_stage(run, process)
+        require(status["jenkins_submission"]["queue_url"] == receipt, "Queue receipt changed after restart")
+        require(status["deployment"]["target"]["image"] == status["build_evidence"]["report"]["image"],
+                "The deployed image and Jenkins evidence differ")
+        with connect() as conn:
+            conn.execute("UPDATE preview_deployments SET expires_at = now() WHERE run_id = %s", (UUID(run),))
+        deadline = time.monotonic() + 30
+        while deployment(run)["cleanup_status"] != "cleaned":
+            require(process.poll() is None and time.monotonic() < deadline,
+                    "Worker did not verify expiry cleanup")
+            time.sleep(2)
+    finally:
+        process.terminate()
+        process.wait(timeout=10)
     check_endpoint(CONTEXT, deployment(neighbor)["target"]["release"])
     print("PASS: real Jenkins build, digest deployment, Java health and scoped cleanup", flush=True)
+
+
+def wait_for_stage(run, process):
+    deadline = time.monotonic() + 600
+    while True:
+        status = json.loads(cli("status", run).stdout)
+        stage = status["automation"]["stage"]
+        print(f"Preview stage: {stage}", flush=True)
+        if stage == "ready":
+            require(status["deployment"]["status"] == "ready", "Java preview did not become ready")
+            return status
+        require(stage not in {"blocked", "cancelled", "build_failed", "needs_review", "deployment_failed"},
+                f"Preview stopped: {status}")
+        require(process.poll() is None and time.monotonic() < deadline, "Worker exited or timed out")
+        time.sleep(4)
 
 
 if __name__ == "__main__":

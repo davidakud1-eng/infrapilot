@@ -5,7 +5,7 @@ from psycopg.types.json import Jsonb
 from infrapilot.db import connect
 
 
-def run_once(demo_gate="unavailable"):
+def run_once(demo_gate="unavailable", profile=None):
     if demo_gate not in {"pass", "fail", "unavailable"}:
         raise ValueError("Invalid demo gate outcome.")
 
@@ -15,8 +15,10 @@ def run_once(demo_gate="unavailable"):
         run = conn.execute(
             """
             SELECT id, request FROM runs WHERE status = 'queued'
+              AND (%s::text IS NULL OR request->>'profile' = %s)
             ORDER BY created_at, id LIMIT 1 FOR UPDATE SKIP LOCKED
-            """
+            """,
+            (profile, profile),
         ).fetchone()
         if run is None:
             return False
@@ -26,6 +28,9 @@ def run_once(demo_gate="unavailable"):
             "preview": run["request"],
             "steps": ["release_gate", "helm_deploy", "verify", "schedule_cleanup"],
         }
+        if run["request"].get("profile") == "jenkins-kind":
+            plan.pop("release_gate")
+            plan["steps"][0] = "jenkins_release_evidence"
         conn.execute(
             """
             UPDATE runs SET status = 'planned', plan = %s, updated_at = now()

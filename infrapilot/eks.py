@@ -83,23 +83,23 @@ def deploy_eks(run_id, context, namespace, image_repository, *, kind_ci=False):
     return target
 
 
-def recover_eks(run_id, context, namespace):
+def recover_eks(run_id, context, namespace, *, kind_ci=False):
     validate_target(context, namespace)
-    if context.startswith("kind-"):
-        raise ValueError("Use the recorded EKS context for this command.")
+    if kind_ci != context.startswith("kind-"):
+        raise ValueError("Use the recorded Kubernetes context for this command.")
 
     with connect() as conn:
         lock_run(conn, run_id)
         row = conn.execute(
             """
             SELECT target FROM preview_deployments
-            WHERE run_id = %s AND status = 'deploying' AND target->>'profile' = 'eks-java'
+            WHERE run_id = %s AND status = 'deploying' AND target->>'profile' = %s
             """,
-            (run_id,),
+            (run_id, "kind-ci" if kind_ci else "eks-java"),
         ).fetchone()
         conn.commit()
         if row is None:
-            raise ValueError("Recovery requires an interrupted EKS deployment attempt.")
+            raise ValueError("Recovery requires an interrupted deployment attempt for this profile.")
 
         target = row["target"]
         release = f"preview-{run_id.hex}"

@@ -2,13 +2,21 @@
 for tool in java keytool mvn curl git; do command -v "$tool" >/dev/null; done
 docker run -d --name "$registry" -p 127.0.0.1::5000 registry:2 >/dev/null
 registry_port=$(docker port "$registry" 5000/tcp | cut -d: -f2)
+registry_address="127.0.0.1:$registry_port"
+for ((attempt=0; attempt<15; attempt++)); do
+    if curl -fsS --max-time 2 "http://$registry_address/v2/" >/dev/null 2>&1; then
+        break
+    fi
+    sleep 1
+done
+curl -fsS --max-time 2 "http://$registry_address/v2/" >/dev/null
 docker network connect kind "$registry"
 for node in $(kind get nodes --name "$cluster"); do
-    folder="/etc/containerd/certs.d/localhost:$registry_port"
+    folder="/etc/containerd/certs.d/$registry_address"
     docker exec "$node" mkdir -p "$folder"
     printf '[host."http://%s:5000"]\n' "$registry" | docker exec -i "$node" sh -c "cat > '$folder/hosts.toml'"
 done
-export INFRAPILOT_ACCEPTANCE_IMAGE="localhost:$registry_port/infrapilot/payments"
+export INFRAPILOT_ACCEPTANCE_IMAGE="$registry_address/infrapilot/payments"
 export INFRAPILOT_ACCEPTANCE_COMMIT=d5737fe5fad5fcba563a0a655548977930af9bf5
 export INFRAPILOT_JENKINS_REPOSITORY=davidakud1-eng/dp-mywebapp
 export INFRAPILOT_JENKINS_USER=infrapilot

@@ -10,11 +10,15 @@ test -s source/target/site/jacoco/jacoco.xml
 
 tag="$INFRAPILOT_ACCEPTANCE_IMAGE:$BUILD_NUMBER"
 docker build -t "$tag" source
-docker push "$tag"
-image=$(docker image inspect "$tag" --format '{{range .RepoDigests}}{{println .}}{{end}}' |
-    grep -F "$INFRAPILOT_ACCEPTANCE_IMAGE@sha256:")
-docker run --rm --network host aquasec/trivy:0.65.0 image \
-    --image-src remote --insecure --exit-code 1 --severity CRITICAL --ignore-unfixed "$image"
+# Publish from the runner's network namespace, where the registry listens.
+docker save -o candidate-image.tar "$tag"
+skopeo copy --dest-tls-verify=false --digestfile candidate-image.digest \
+    docker-archive:candidate-image.tar "docker://$tag"
+digest=$(cat candidate-image.digest)
+[[ "$digest" =~ ^sha256:[a-f0-9]{64}$ ]]
+image="$INFRAPILOT_ACCEPTANCE_IMAGE@$digest"
+trivy image --image-src remote --insecure --exit-code 1 \
+    --severity CRITICAL --ignore-unfixed "$image"
 
 python -m infrapilot.cli make-jenkins-report --policy local-jenkins \
     --repository "$INFRAPILOT_JENKINS_REPOSITORY" --commit "$GIT_COMMIT" \

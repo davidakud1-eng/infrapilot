@@ -33,6 +33,19 @@ jobs:
           helm version
           "$JAVA_HOME_21_X64/bin/java" -version
 
+      - name: Install registry and scan tools
+        shell: bash
+        run: |
+          sudo apt-get update -q
+          sudo apt-get install -y --no-install-recommends skopeo
+          archive=trivy_0.65.0_Linux-64bit.tar.gz
+          curl -fsSL --retry 3 --max-time 120 \
+            "https://github.com/aquasecurity/trivy/releases/download/v0.65.0/$archive" \
+            -o "$RUNNER_TEMP/$archive"
+          mkdir -p "$RUNNER_TEMP/infrapilot-bin"
+          tar -xzf "$RUNNER_TEMP/$archive" -C "$RUNNER_TEMP/infrapilot-bin" trivy
+          echo "$RUNNER_TEMP/infrapilot-bin" >> "$GITHUB_PATH"
+
       - name: Run the live acceptance check
         shell: bash
         run: bash scripts/accept-kind.sh --jenkins 2>&1 | tee acceptance.log

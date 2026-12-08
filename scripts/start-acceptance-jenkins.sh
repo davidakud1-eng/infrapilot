@@ -1,5 +1,5 @@
 # Sourced by accept-kind.sh, which owns teardown.
-for tool in java keytool mvn curl git; do command -v "$tool" >/dev/null; done
+for tool in java keytool mvn curl git skopeo trivy; do command -v "$tool" >/dev/null; done
 docker run -d --name "$registry" -p 127.0.0.1::5000 registry:2 >/dev/null
 registry_port=$(docker port "$registry" 5000/tcp | cut -d: -f2)
 registry_address="127.0.0.1:$registry_port"
@@ -27,12 +27,14 @@ mkdir -p "$JENKINS_HOME/init.groovy.d"
 cp scripts/jenkins-acceptance-job.groovy "$JENKINS_HOME/init.groovy.d/acceptance.groovy"
 port=$(python -c 'import socket; s=socket.socket(); s.bind(("127.0.0.1",0)); print(s.getsockname()[1])')
 export INFRAPILOT_JENKINS_URL="https://127.0.0.1:$port"
-export SSL_CERT_FILE="$scratch/jenkins.pem"
+system_ca_bundle=${SSL_CERT_FILE:-/etc/ssl/certs/ca-certificates.crt}
+export SSL_CERT_FILE="$scratch/acceptance-ca-bundle.pem"
 keytool -genkeypair -alias jenkins -keyalg RSA -keysize 2048 -validity 2 \
     -dname CN=127.0.0.1 -ext SAN=IP:127.0.0.1 -storetype PKCS12 \
     -keystore "$scratch/jenkins.p12" -storepass acceptance -keypass acceptance >/dev/null
 keytool -exportcert -rfc -alias jenkins -keystore "$scratch/jenkins.p12" \
-    -storepass acceptance -file "$SSL_CERT_FILE" >/dev/null
+    -storepass acceptance -file "$scratch/jenkins.pem" >/dev/null
+cat "$system_ca_bundle" "$scratch/jenkins.pem" > "$SSL_CERT_FILE"
 curl -fsSL --max-time 120 https://get.jenkins.io/war-stable/2.528.3/jenkins.war -o "$scratch/jenkins.war"
 java -Djenkins.install.runSetupWizard=false -jar "$scratch/jenkins.war" \
     --httpPort=-1 --httpsPort="$port" --httpsListenAddress=127.0.0.1 \

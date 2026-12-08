@@ -25,6 +25,13 @@ teardown() {
     set +e
     if (( result != 0 )); then
         if [[ -f "$scratch/api.log" ]]; then cat "$scratch/api.log" >&2; fi
+        # Jenkins stores build console output separately from its controller log.
+        for log in "$scratch"/jenkins/jobs/preview-build/builds/*/log; do
+            if [[ -f "$log" ]]; then
+                printf '\nJenkins build console (%s)\n' "$(basename "$(dirname "$log")")" >&2
+                tail -120 "$log" >&2
+            fi
+        done
         if $cluster_created; then
             kubectl --context "kind-$cluster" -n infrapilot-preview get all >&2
         fi

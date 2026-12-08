@@ -38,7 +38,11 @@ def cli(*args, expected_code=0):
         [sys.executable, "-m", "infrapilot.cli", *args],
         capture_output=True, text=True, timeout=180,
     )
-    require(result.returncode == expected_code, f"{args}: {result.stderr}")
+    require(
+        result.returncode == expected_code,
+        f"{args} exited {result.returncode} (expected {expected_code})\n"
+        f"stdout: {result.stdout}\nstderr: {result.stderr}",
+    )
     return result
 
 

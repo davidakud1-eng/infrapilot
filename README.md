@@ -314,3 +314,13 @@ The default submit profile still uses the original local demo flow. The
 dashboard refreshes active runs every five seconds. The Jenkins-to-kind
 acceptance workflow provisions its own services, submits the real Java
 commit, and verifies a worker restart, digest, health, and cleanup.
+
+### Queue a preview from the browser
+
+Start the local API and open `/dashboard`. Expand **Create preview** and
+enter the repository, full commit SHA, duration, and workflow. **Queue
+preview** submits the request and opens its run details. It uses the same
+saved run and worker as CLI submission. A Jenkins-to-kind preview needs
+the configured Jenkins-to-kind worker running. The local demo option uses
+the original local worker. Browser submissions are limited to the local,
+same-origin dashboard.

@@ -175,3 +175,56 @@ refresh();
 setInterval(() => {
   if (!document.hidden && !notice.textContent.startsWith("Loading")) refresh();
 }, 5000);
+
+const createForm = document.querySelector("#create-preview");
+const createStatus = document.querySelector("#create-status");
+const submitPreview = document.querySelector("#submit-preview");
+const profileSelect = document.querySelector("#profile");
+let pendingSubmission = null;
+
+profileSelect.addEventListener("change", () => {
+  document.querySelector("#worker-hint").textContent = profileSelect.value === "jenkins-kind"
+    ? "Requires a running Jenkins-to-kind worker."
+    : "Use the local demo worker to plan this request.";
+});
+
+createForm.addEventListener("submit", async (event) => {
+  event.preventDefault();
+  if (submitPreview.disabled) return;
+  const fields = new FormData(createForm);
+  const repository = fields.get("repository").trim();
+  if (!/^[A-Za-z0-9_-]+\/[A-Za-z0-9_.-]+$/.test(repository)) {
+    createStatus.textContent = "Enter the repository as owner/name.";
+    return;
+  }
+  const body = JSON.stringify({
+    repository,
+    commit: fields.get("commit").trim().toLowerCase(),
+    profile: fields.get("profile"),
+    expires_in_hours: Number(fields.get("expiry")),
+  });
+  if (pendingSubmission?.body !== body) {
+    pendingSubmission = { body, key: crypto.randomUUID() };
+  }
+  submitPreview.disabled = true;
+  createStatus.textContent = "Submitting…";
+  try {
+    const response = await fetch("/runs", {
+      method: "POST",
+      headers: { "Content-Type": "application/json", "Idempotency-Key": pendingSubmission.key },
+      body,
+    });
+    if (!response.ok) {
+      const result = await response.json().catch(() => ({}));
+      throw new Error(typeof result.detail === "string" ? result.detail : `Request rejected (HTTP ${response.status}).`);
+    }
+    const run = await response.json();
+    pendingSubmission = null;
+    createStatus.textContent = "Preview queued.";
+    openRun(run.id);
+  } catch (error) {
+    createStatus.textContent = `Could not confirm the request. ${error.message}`;
+  } finally {
+    submitPreview.disabled = false;
+  }
+});

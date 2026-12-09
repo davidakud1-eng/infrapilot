@@ -224,3 +224,12 @@ uses the saved submission and deployment records. An interrupted deployment
 is inspected through recovery, and uncertainty appears on the dashboard as
 `needs_review`. The same worker checks for expired releases in its namespace.
 The browser refreshes workflow state from the existing API.
+
+## 22. Submit a preview from the dashboard
+
+The form sends the same fields as the CLI to `POST /runs`. The API validates
+the request and stores it in PostgreSQL. If the browser cannot confirm the
+response, retrying unchanged fields reuses its request key while the page
+stays open. This lets the API return the existing run if the first call
+already saved it. Once the browser receives the run ID, it opens that
+run and continues showing the worker's saved progress.

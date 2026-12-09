@@ -1,8 +1,9 @@
 from pathlib import Path
 from typing import Annotated, Literal
+from urllib.parse import urlsplit
 from uuid import UUID, uuid4
 
-from fastapi import FastAPI, Header, HTTPException, Query, Response
+from fastapi import FastAPI, Header, HTTPException, Query, Request, Response
 from fastapi.responses import FileResponse
 from fastapi.staticfiles import StaticFiles
 from psycopg.types.json import Jsonb
@@ -35,8 +36,22 @@ class PreviewRequest(BaseModel):
 def submit(
     request: PreviewRequest,
     response: Response,
+    http_request: Request,
     key: Annotated[str, Header(alias="Idempotency-Key", min_length=1, max_length=128)],
 ):
+    origin = http_request.headers.get("origin")
+    if origin is not None:
+        try:
+            browser_origin = urlsplit(origin)
+            allowed = (
+                browser_origin.scheme == http_request.url.scheme
+                and browser_origin.netloc == http_request.headers.get("host")
+                and browser_origin.hostname in {"localhost", "127.0.0.1", "::1"}
+            )
+        except ValueError:
+            allowed = False
+        if not allowed:
+            raise HTTPException(403, "Open InfraPilot from a local browser address.")
     payload = request.model_dump()
     with connect() as conn:
         row = conn.execute(

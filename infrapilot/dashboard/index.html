@@ -14,6 +14,39 @@
       <div><h1>Preview runs</h1><p>Follow builds, deployments, and cleanup.</p></div>
       <button id="refresh" type="button">Refresh</button>
     </div>
+    <details class="panel create-panel" id="create-panel">
+      <summary>Create preview</summary>
+      <form id="create-preview">
+        <div class="create-fields">
+          <div>
+            <label for="repository">Repository (owner/name)</label>
+            <input id="repository" name="repository" required maxlength="180"
+                   placeholder="example/payments" autocomplete="off" spellcheck="false">
+          </div>
+          <div>
+            <label for="commit">Full commit SHA</label>
+            <input id="commit" name="commit" required minlength="40" maxlength="40"
+                   pattern="[a-fA-F0-9]{40}" autocomplete="off" spellcheck="false">
+          </div>
+          <div>
+            <label for="profile">Workflow</label>
+            <select id="profile" name="profile">
+              <option value="jenkins-kind">Jenkins to kind</option>
+              <option value="local-preview">Local preview demo</option>
+            </select>
+          </div>
+          <div>
+            <label for="expiry">Duration in hours</label>
+            <input id="expiry" name="expiry" type="number" min="1" max="24" value="8" required>
+          </div>
+        </div>
+        <p id="worker-hint">Requires a running Jenkins-to-kind worker.</p>
+        <div class="create-actions">
+          <button type="submit" id="submit-preview">Queue preview</button>
+          <p id="create-status" role="status"></p>
+        </div>
+      </form>
+    </details>
     <p id="notice" role="status"></p>
     <div class="layout">
       <section class="panel" aria-labelledby="recent">

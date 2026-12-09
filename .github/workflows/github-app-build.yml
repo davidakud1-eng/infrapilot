@@ -38,7 +38,12 @@ jobs:
           echo "$RUNNER_TEMP/infrapilot-venv/bin" >> "$GITHUB_PATH"
           project=$("$RUNNER_TEMP/infrapilot-venv/bin/python" -m infrapilot.catalog "$PROJECT_ID" "$GITHUB_REPOSITORY")
           echo "APP_REPOSITORY=$(jq -er '.repository' <<< "$project")" >> "$GITHUB_ENV"
-          echo "APP_PATH=source/$(jq -er '.source_path' <<< "$project")" >> "$GITHUB_ENV"
+          source_path=$(jq -er '.source_path' <<< "$project")
+          app_path=source
+          if [[ "$source_path" != "." ]]; then
+            app_path="$app_path/$source_path"
+          fi
+          echo "APP_PATH=$app_path" >> "$GITHUB_ENV"
           echo "IMAGE_REPOSITORY=$(jq -er '.image_repository' <<< "$project")" >> "$GITHUB_ENV"
 
       - name: Fetch the approved application commit

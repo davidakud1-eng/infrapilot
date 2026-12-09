@@ -1,4 +1,4 @@
-"""Build a Jenkins artifact using the same contract as the importer."""
+"""Build a CI artifact using the same contract as the importer."""
 
 from infrapilot.evidence import BuildReport, REQUIRED_CHECKS
 
@@ -7,6 +7,12 @@ def make_report(repository, commit, build_number, image, scanned_image, results,
     if build_number < 1:
         raise ValueError("The Jenkins build number must be positive.")
 
+    return make_provider_report(
+        repository, commit, "jenkins", str(build_number), image, scanned_image, results, policy
+    )
+
+
+def make_provider_report(repository, commit, provider, build_id, image, scanned_image, results, policy):
     checks = {}
     for result in results:
         name, separator, outcome = result.partition("=")
@@ -22,8 +28,8 @@ def make_report(repository, commit, build_number, image, scanned_image, results,
     return BuildReport.model_validate({
         "schema_version": 1,
         "policy": policy,
-        "provider": "jenkins",
-        "build_id": str(build_number),
+        "provider": provider,
+        "build_id": build_id,
         "repository": repository,
         "commit": commit,
         "image": image,

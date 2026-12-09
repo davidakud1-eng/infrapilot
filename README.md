@@ -401,3 +401,16 @@ records the request and expires the link. The same cleanup worker removes
 the Helm release and verifies removal. It must be running for that kind
 context. The dashboard shows the request and cleanup result. Run
 `infrapilot init-db` after updating an existing database.
+
+### Produce release evidence with GitHub Actions
+
+Run **GitHub Actions application build** with the full Java commit in
+`app_commit`. The build tests the app, verifies its JaCoCo report, publishes
+a candidate image to GitHub Container Registry, and scans the published
+digest. After the required checks pass, it uploads `infrapilot-build-report`
+for the local GitHub Actions evidence policy. Coverage and scan output are
+available in `java-check-results`. The workflow uses the repository's
+`GITHUB_TOKEN` for package publishing.
+
+This milestone produces evidence. Trusted import from GitHub Actions and
+deployment through the dashboard are separate milestones.

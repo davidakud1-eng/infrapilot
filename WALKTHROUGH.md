@@ -262,3 +262,14 @@ link stops working at that point. The worker picks up the expired release
 using the existing ownership checks. The browser acceptance test now
 requests cleanup through the form and verifies that the old link is gone
 and the neighboring preview still responds.
+
+## 26. Produce build evidence with GitHub Actions
+
+The application build workflow checks out the exact Java SHA, runs Maven
+and JaCoCo, then publishes a candidate image to GHCR. Buildx reports the
+published manifest digest. Trivy reads that exact image from the registry.
+When the checks pass, InfraPilot emits a report using the same schema as
+Jenkins. The GitHub run ID and attempt identify the build. The report carries
+the local GitHub Actions policy, which is distinct from the Jenkins and
+EKS policies. Import that verifies a GitHub run against GitHub itself will
+come next.

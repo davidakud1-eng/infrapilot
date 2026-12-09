@@ -76,6 +76,14 @@ def main():
     preview_worker.add_argument("--namespace", required=True)
     preview_worker.add_argument("--image-repository", required=True)
     preview_worker.add_argument("--once", action="store_true")
+    github_report = commands.add_parser("make-github-actions-report")
+    github_report.add_argument("--repository", required=True)
+    github_report.add_argument("--commit", required=True)
+    github_report.add_argument("--run-id", type=int, required=True)
+    github_report.add_argument("--run-attempt", type=int, required=True)
+    github_report.add_argument("--image", required=True)
+    github_report.add_argument("--scanned-image", required=True)
+    github_report.add_argument("--check", action="append", default=[])
     args = parser.parse_args()
 
     if args.command == "worker-jenkins-kind":
@@ -147,15 +155,24 @@ def main():
         print(json.dumps(target, indent=2))
         return
 
-    if args.command == "make-jenkins-report":
+    if args.command in {"make-jenkins-report", "make-github-actions-report"}:
         from infrapilot.evidence import evaluate
-        from infrapilot.jenkins_report import make_report
+        from infrapilot.jenkins_report import make_provider_report, make_report
 
         try:
-            report = make_report(
-                args.repository, args.commit, args.build_number,
-                args.image, args.scanned_image, args.check, args.policy,
-            )
+            if args.command == "make-jenkins-report":
+                report = make_report(
+                    args.repository, args.commit, args.build_number,
+                    args.image, args.scanned_image, args.check, args.policy,
+                )
+            else:
+                if args.run_id < 1 or args.run_attempt < 1:
+                    raise ValueError("The GitHub Actions run ID and attempt must be positive.")
+                report = make_provider_report(
+                    args.repository, args.commit, "github-actions",
+                    f"{args.run_id}:{args.run_attempt}",
+                    args.image, args.scanned_image, args.check, "local-github-actions",
+                )
         except ValueError as error:
             parser.exit(2, f"Invalid build report: {error}\n")
         decision = evaluate(report)

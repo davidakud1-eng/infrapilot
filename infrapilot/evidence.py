@@ -25,7 +25,7 @@ class BuildReport(BaseModel):
     model_config = ConfigDict(extra="forbid", strict=True, hide_input_in_errors=True)
 
     schema_version: Literal[1]
-    policy: Literal["local-jenkins"] | None = None
+    policy: Literal["local-jenkins", "local-github-actions"] | None = None
     provider: Literal["jenkins", "github-actions"]
     build_id: str = Field(min_length=1, max_length=160, pattern=r"^[A-Za-z0-9._:/#-]+$")
     repository: str = Field(max_length=180, pattern=r"^[A-Za-z0-9_-]+/[A-Za-z0-9_.-]+$")
@@ -35,12 +35,14 @@ class BuildReport(BaseModel):
 
 
 def evaluate(report):
-    required = LOCAL_CHECKS if report.policy == "local-jenkins" else REQUIRED_CHECKS
+    required = LOCAL_CHECKS if report.policy else REQUIRED_CHECKS
     blockers = {
         name: report.checks[name].outcome if name in report.checks else "missing"
         for name in required
         if name not in report.checks or report.checks[name].outcome != "pass"
     }
+    if report.policy and report.policy != f"local-{report.provider}":
+        blockers["policy"] = "provider_mismatch"
     if report.image is None:
         blockers["image"] = "missing"
     scan = report.checks.get("image_scan")

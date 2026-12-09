@@ -28,9 +28,12 @@ def run_once(demo_gate="unavailable", profile=None):
             "preview": run["request"],
             "steps": ["release_gate", "helm_deploy", "verify", "schedule_cleanup"],
         }
-        if run["request"].get("profile") == "jenkins-kind":
+        provider = {"jenkins-kind": "jenkins", "github-actions-kind": "github_actions"}.get(
+            run["request"].get("profile")
+        )
+        if provider:
             plan.pop("release_gate")
-            plan["steps"][0] = "jenkins_release_evidence"
+            plan["steps"][0] = f"{provider}_release_evidence"
         conn.execute(
             """
             UPDATE runs SET status = 'planned', plan = %s, updated_at = now()

@@ -1,4 +1,4 @@
-"""Advance explicitly opted-in Jenkins-to-kind preview runs."""
+"""Advance explicitly opted-in CI previews on kind."""
 
 import subprocess
 
@@ -20,24 +20,29 @@ def validate_configuration(context, namespace):
     validate_target(context, namespace)
 
 
-def tick_preview(context, namespace, image_repository):
+def tick_preview(context, namespace, image_repository, *, github=None):
     config = {"context": context, "namespace": namespace, "image_repository": image_repository}
+    profile = "jenkins-kind" if github is None else "github-actions-kind"
+    if github is not None:
+        config.update(github)
     with connect() as conn:
         # A distinct lock from the per-run deploy/recovery lock.
-        if not conn.execute("SELECT pg_try_advisory_lock(117649, 1) AS acquired").fetchone()["acquired"]:
+        if not conn.execute(
+            "SELECT pg_try_advisory_lock(117649, %s) AS acquired", (1 if github is None else 2,),
+        ).fetchone()["acquired"]:
             return
         conn.commit()
-        run_once(profile="jenkins-kind")
+        run_once(profile=profile)
         cleanup_one(context, namespace)
         run = conn.execute(
             """
-            SELECT runs.id, runs.automation, deployment.status AS deployment_status
+            SELECT runs.id, runs.request, runs.automation, deployment.status AS deployment_status
             FROM runs LEFT JOIN preview_deployments AS deployment ON deployment.run_id = runs.id
-            WHERE runs.status = 'planned' AND runs.request->>'profile' = 'jenkins-kind'
+            WHERE runs.status = 'planned' AND runs.request->>'profile' = %s
               AND NOT (COALESCE(runs.automation->>'stage', '') = ANY(%s))
             ORDER BY runs.updated_at, runs.id LIMIT 1
             """,
-            (list(TERMINAL_STAGES),),
+            (profile, list(TERMINAL_STAGES)),
         ).fetchone()
         conn.commit()
         if run is None:
@@ -45,19 +50,29 @@ def tick_preview(context, namespace, image_repository):
         previous = run["automation"] or {}
         if previous.get("target", config) != config:
             save_stage(conn, run["id"], previous["target"], {
-                "stage": "needs_review", "detail": "The configured worker target changed.",
+                **previous, "stage": "needs_review", "detail": "The configured worker target changed.",
             })
             return
-        save_stage(conn, run["id"], config, previous or {"stage": "planning_complete"})
+        previous = previous or {"stage": "planning_complete"}
+
+        def checkpoint(result):
+            # Keep the receipt and dispatch timestamp through deployment and recovery.
+            if github is not None:
+                for key in ("github_run_id", "github_url", "github_started_at"):
+                    if key in previous and key not in result:
+                        result[key] = previous[key]
+            save_stage(conn, run["id"], config, result)
+
+        checkpoint(previous)
         try:
-            result = advance_preview(conn, run, config)
+            result = advance_preview(run, config, previous, checkpoint, github=github is not None)
         except (ValueError, OSError, subprocess.SubprocessError) as error:
             detail = str(error) if isinstance(error, ValueError) else type(error).__name__
             result = {"stage": "needs_review", "detail": detail}
-        save_stage(conn, run["id"], config, result)
+        checkpoint(result)
 
 
-def advance_preview(conn, run, config):
+def advance_preview(run, config, previous, checkpoint, *, github):
     run_id = run["id"]
     context, namespace = config["context"], config["namespace"]
     status = run["deployment_status"]
@@ -69,18 +84,28 @@ def advance_preview(conn, run, config):
         recover_eks(run_id, context, namespace, kind_ci=True)
         return {"stage": "ready"}
 
-    result = advance_jenkins(run_id)
-    if result["stage"] != "eligible":
+    deploy_options = {}
+    if github:
+        from infrapilot.github_flow import advance
+
+        # Resume from the deployment checkpoint with the saved evidence.
+        result = previous if previous["stage"] == "deploying" else advance(
+            run, config, previous, checkpoint,
+        )
+        deploy_options = {"provider": "github-actions", "image_pull_secret": config["image_pull_secret"]}
+    else:
+        result = advance_jenkins(run_id)
+    if result["stage"] not in {"eligible", "deploying"}:
         return result
 
-    save_stage(conn, run_id, config, {"stage": "deploying"})
+    checkpoint({"stage": "deploying"})
     try:
-        deploy_eks(run_id, context, namespace, config["image_repository"], kind_ci=True)
+        deploy_eks(run_id, context, namespace, config["image_repository"], kind_ci=True, **deploy_options)
     except (ValueError, OSError, subprocess.SubprocessError):
-        row = conn.execute(
-            "SELECT status FROM preview_deployments WHERE run_id = %s", (run_id,)
-        ).fetchone()
-        conn.commit()
+        with connect() as conn:
+            row = conn.execute(
+                "SELECT status FROM preview_deployments WHERE run_id = %s", (run_id,)
+            ).fetchone()
         if row and row["status"] == "failed":
             return {"stage": "deployment_failed"}
         raise

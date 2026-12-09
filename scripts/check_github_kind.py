@@ -1,11 +1,13 @@
-"""Verify a previously built GitHub Actions image in a disposable kind cluster."""
+"""Verify automated or prebuilt GitHub Actions previews on disposable kind."""
 
 import base64
 import json
 import os
 import subprocess
 import tempfile
+import time
 from pathlib import Path
+from uuid import UUID
 from urllib.error import URLError
 
 import psycopg
@@ -37,28 +39,62 @@ def browser(action, run_id, image):
     )
 
 
-def main():
-    wait_for(initialize, (psycopg.OperationalError,))
-    wait_for(api_ready, (URLError, TimeoutError))
+def read_status(run):
+    return json.loads(cli("status", run).stdout)
 
-    neighbor = plan("neighbor", "pass")
-    cli("deploy-local", neighbor, "--context", CONTEXT)
-    create_pull_secret()
 
+def automate(target, image_repository):
+    result = subprocess.run(
+        ["node", "scripts/check_dashboard.cjs", "submit-github-actions"],
+        capture_output=True, text=True, check=True, timeout=90,
+    )
+    run = str(UUID(result.stdout.strip()))
+    worker = (
+        "worker-github-actions-kind", *target, "--image-repository", image_repository,
+        "--image-pull-secret", PULL_SECRET, "--once",
+    )
+    cli(*worker)
+    dispatched = read_status(run)["automation"]
+    require(dispatched["stage"] == "queued", f"Dispatch did not queue a build: {dispatched}")
+    receipt = dispatched["github_run_id"]
+    print(f"PASS: browser submission triggered GitHub Actions run {receipt}", flush=True)
+
+    deadline = time.monotonic() + 42 * 60
+    while time.monotonic() < deadline:
+        # Each tick uses a fresh worker process to exercise durable resumption.
+        cli(*worker)
+        state = read_status(run)
+        stage = state["automation"]["stage"]
+        require(state["automation"]["github_run_id"] == receipt, "The GitHub run ID changed after restart")
+        require(
+            stage not in {"blocked", "cancelled", "build_failed", "needs_review", "deployment_failed"},
+            f"Preview did not reach ready: {state['automation']}",
+        )
+        if stage == "ready":
+            evidence = state["build_evidence"]
+            require(evidence["provenance"]["source"] == "github-actions-api", "Unexpected evidence provenance")
+            require(evidence["decision"]["eligible"], "GitHub Actions evidence is ineligible")
+            require(state["deployment"]["status"] == "ready", "Deployment failed verification")
+            require(state["deployment"]["target"]["image"] == evidence["report"]["image"], "Deployed image mismatch")
+            print(f"PASS: restarted worker deployed the verified image from GitHub Actions run {receipt}", flush=True)
+            return run, evidence["report"]["image"]
+        time.sleep(8)
+    raise RuntimeError(f"Preview timed out while tracking GitHub Actions run {receipt}")
+
+
+def deploy_prebuilt(target, image_repository, build_id):
     result = cli(
         "submit", "davidakud1-eng/dp-mywebapp", os.environ["INFRAPILOT_ACCEPTANCE_COMMIT"],
         "--key", "github-actions-preview",
     )
     run_id = json.loads(result.stdout)["id"]
     cli("worker", "--once")
-    cli("fetch-github-actions-build", run_id, os.environ["INFRAPILOT_ACCEPTANCE_GITHUB_RUN"])
-    state = json.loads(cli("status", run_id).stdout)
+    cli("fetch-github-actions-build", run_id, build_id)
+    state = read_status(run_id)
     evidence = state["build_evidence"]
     require(evidence["decision"]["eligible"], "GitHub Actions evidence is ineligible")
     require(evidence["provenance"]["source"] == "github-actions-api", "Unexpected evidence provenance")
     image = evidence["report"]["image"]
-    image_repository = f"ghcr.io/{os.environ['INFRAPILOT_GITHUB_REPOSITORY'].lower()}-java-preview"
-    target = ("--context", CONTEXT, "--namespace", preview.NAMESPACE)
     deploy = ("deploy-kind-github-actions", run_id, *target)
 
     result = cli("deploy-kind-ci", run_id, *target, "--image-repository", image_repository, expected_code=1)
@@ -72,6 +108,24 @@ def main():
     deployed = deployment(run_id)
     require(deployed["status"] == "ready", f"Deployment failed verification: {deployed}")
     require(deployed["target"]["image"] == image, "Deployment recorded a different image")
+    return run_id, image
+
+
+def main():
+    wait_for(initialize, (psycopg.OperationalError,))
+    wait_for(api_ready, (URLError, TimeoutError))
+
+    neighbor = plan("neighbor", "pass")
+    cli("deploy-local", neighbor, "--context", CONTEXT)
+    create_pull_secret()
+
+    image_repository = f"ghcr.io/{os.environ['INFRAPILOT_GITHUB_REPOSITORY'].lower()}-java-preview"
+    target = ("--context", CONTEXT, "--namespace", preview.NAMESPACE)
+    build_id = os.environ.get("INFRAPILOT_ACCEPTANCE_GITHUB_RUN")
+    if build_id:
+        run_id, image = deploy_prebuilt(target, image_repository, build_id)
+    else:
+        run_id, image = automate(target, image_repository)
     browser("ready", run_id, image)
     print(f"PASS: deployed {image} and opened the Java preview in Chromium", flush=True)
 

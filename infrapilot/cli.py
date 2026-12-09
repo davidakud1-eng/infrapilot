@@ -2,6 +2,7 @@ import argparse
 import json
 import os
 import subprocess
+import time
 from pathlib import Path
 from urllib.error import URLError
 from urllib.request import Request, urlopen
@@ -27,7 +28,7 @@ def main():
     submit.add_argument("commit")
     submit.add_argument("--expires-in-hours", type=int, default=8)
     submit.add_argument("--key")
-    submit.add_argument("--profile", choices=("local-preview", "jenkins-kind"), default="local-preview")
+    submit.add_argument("--profile", choices=("local-preview", "jenkins-kind", "github-actions-kind"), default="local-preview")
     status = commands.add_parser("status")
     status.add_argument("run_id", type=UUID)
     deploy = commands.add_parser("deploy-local")
@@ -77,11 +78,14 @@ def main():
         deploy_kind.add_argument("--image-repository", required=True)
         if name == "deploy-kind-github-actions":
             deploy_kind.add_argument("--image-pull-secret", help="Existing registry pull secret in the target namespace.")
-    preview_worker = commands.add_parser("worker-jenkins-kind")
-    preview_worker.add_argument("--context", required=True)
-    preview_worker.add_argument("--namespace", required=True)
-    preview_worker.add_argument("--image-repository", required=True)
-    preview_worker.add_argument("--once", action="store_true")
+    for name in ("worker-jenkins-kind", "worker-github-actions-kind"):
+        preview_worker = commands.add_parser(name)
+        preview_worker.add_argument("--context", required=True)
+        preview_worker.add_argument("--namespace", required=True)
+        preview_worker.add_argument("--image-repository", required=True)
+        preview_worker.add_argument("--once", action="store_true")
+        if name == "worker-github-actions-kind":
+            preview_worker.add_argument("--image-pull-secret")
     github_report = commands.add_parser("make-github-actions-report")
     github_report.add_argument("--repository", required=True)
     github_report.add_argument("--commit", required=True)
@@ -110,18 +114,24 @@ def main():
             parser.exit(1)
         return
 
-    if args.command == "worker-jenkins-kind":
+    if args.command in {"worker-jenkins-kind", "worker-github-actions-kind"}:
         from infrapilot.automation import tick_preview, validate_configuration
 
+        github = None
         try:
             validate_configuration(args.context, args.namespace)
-        except ValueError as error:
+            if args.command == "worker-github-actions-kind":
+                from infrapilot.eks import validate_local_api
+                from infrapilot.github_flow import configuration
+
+                github = configuration(args.image_repository, args.image_pull_secret)
+                validate_local_api(args.context)
+        except (ValueError, OSError, subprocess.SubprocessError) as error:
             parser.error(str(error))
         while True:
-            tick_preview(args.context, args.namespace, args.image_repository)
+            tick_preview(args.context, args.namespace, args.image_repository, github=github)
             if args.once:
                 return
-            import time
             time.sleep(4)
 
     if args.command == "advance-jenkins":

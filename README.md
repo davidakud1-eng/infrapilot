@@ -459,3 +459,35 @@ workflow SHA and the Java commit it built. The artifact must still exist.
 The job uses the repository's `GITHUB_TOKEN` with Actions and package read
 access. If GHCR denies the image pull, check that the package grants this
 repository Actions access.
+
+### Start a GitHub Actions preview from the dashboard
+
+Configure the worker using the reviewed full commit SHA currently on
+InfraPilot's `main`. This is the InfraPilot revision that runs the build.
+The dashboard takes a separate Java commit from the application's `main`.
+The worker uses authenticated `gh` with Actions write access to the
+workflow repository. Keep the API on loopback for local use.
+
+```sh
+export INFRAPILOT_GITHUB_REPOSITORY=davidakud1-eng/infrapilot
+export INFRAPILOT_GITHUB_WORKFLOW_SHA=REVIEWED_INFRAPILOT_MAIN_SHA
+infrapilot worker-github-actions-kind --context kind-infrapilot --namespace infrapilot-preview --image-repository ghcr.io/davidakud1-eng/infrapilot-java-preview
+```
+
+For a private GHCR package, add `--image-pull-secret SECRET_NAME` using an
+existing registry secret in the namespace. In **Create preview**, choose
+**GitHub Actions to kind**, enter `davidakud1-eng/dp-mywebapp` and its full
+Java commit SHA, then select **Queue preview**. Follow the build link and
+wait for **Open preview**. This worker also removes ended and expired CI
+previews in its configured namespace.
+
+The worker tracks the recorded GitHub Actions run across restarts. A
+dispatch without a confirmed run ID shows **Needs review**. Check the
+repository's Actions page before submitting another request. If InfraPilot's
+`main` moves, review the new revision before updating the worker pin.
+
+To run the hosted browser-to-kind test, start **GitHub Actions to kind
+acceptance** from `main`, supply the app commit, and leave `build_run_id`
+and `workflow_sha` blank. The test dispatches a new build, verifies that a
+restarted worker follows the same run ID, opens the app and checks cleanup.
+To exercise an existing build, supply its run ID and reviewed workflow SHA.

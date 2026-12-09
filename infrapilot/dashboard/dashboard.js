@@ -11,7 +11,7 @@ let refreshVersion = 0;
 let listSnapshot = "";
 const endingRuns = new Set();
 const automationLabels = {
-  queued: "Build queued", waiting: "Waiting for Jenkins", building: "Building",
+  dispatching: "Requesting build", queued: "Build queued", waiting: "Waiting for Jenkins", building: "Building",
   blocked: "Release blocked", cancelled: "Build cancelled", build_failed: "Build failed",
   needs_review: "Needs review", deployment_failed: "Deployment failed", deploying: "Deploying",
 };
@@ -78,7 +78,16 @@ function section(name, fields, statusBadge) {
   const list = node("dl");
   for (const [label, value] of fields) {
     if (value === undefined || value === null || value === "") continue;
-    list.append(node("dt", label), node("dd", String(value)));
+    const field = node("dd", String(value));
+    if (label === "GitHub Actions run"
+        && /^https:\/\/github\.com\/[\w.-]+\/[\w.-]+\/actions\/runs\/\d+$/.test(value)) {
+      const link = node("a", "Open build run");
+      link.href = value;
+      link.target = "_blank";
+      link.rel = "noopener";
+      field.replaceChildren(link);
+    }
+    list.append(node("dt", label), field);
   }
   if (list.childElementCount) panel.append(list);
   content.append(panel);
@@ -98,9 +107,11 @@ function renderDetails(run) {
     ["Duration", `${run.request.expires_in_hours} hours`],
   ], badge(run.status));
   if (run.automation) {
-    section("Workflow", [["Detail", run.automation.detail]], badge(automationLabels[run.automation.stage] ?? run.automation.stage));
+    section("Workflow", [
+      ["GitHub Actions run", run.automation.github_url], ["Detail", run.automation.detail],
+    ], badge(automationLabels[run.automation.stage] ?? run.automation.stage));
   }
-  if (report?.provider !== "github-actions" || build) {
+  if ((run.request.profile !== "github-actions-kind" && report?.provider !== "github-actions") || build) {
     section("Jenkins", [
       ["Queue state", build?.queue_state], ["Build number", build?.build_number ?? report?.build_id],
       ["Result", build?.build_result], ["Detail", build?.detail],
@@ -227,9 +238,12 @@ const profileSelect = document.querySelector("#profile");
 let pendingSubmission = null;
 
 profileSelect.addEventListener("change", () => {
-  document.querySelector("#worker-hint").textContent = profileSelect.value === "jenkins-kind"
-    ? "Requires a running Jenkins-to-kind worker."
-    : "Use the local demo worker to plan this request.";
+  const hints = {
+    "jenkins-kind": "Requires a running Jenkins-to-kind worker.",
+    "github-actions-kind": "Requires a GitHub Actions-to-kind worker. Use davidakud1-eng/dp-mywebapp.",
+    "local-preview": "Use the local demo worker to plan this request.",
+  };
+  document.querySelector("#worker-hint").textContent = hints[profileSelect.value];
 });
 
 createForm.addEventListener("submit", async (event) => {

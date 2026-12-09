@@ -15,6 +15,7 @@ from infrapilot.evidence import BuildReport
 ARTIFACT_NAME = "infrapilot-build-report"
 REPORT_PATH = ARTIFACT_NAME + ".json"
 WORKFLOW = ".github/workflows/github-app-build.yml"
+APP_REPOSITORY = "davidakud1-eng/dp-mywebapp"
 MAX_ARCHIVE = 131_072
 MAX_REPORT = 65_536
 
@@ -41,18 +42,21 @@ def github_json(path):
     return result
 
 
-def fetch_report(run_id, archive_path=None):
-    if run_id < 1:
-        raise ValueError("Enter a positive GitHub Actions run ID.")
+def approved_workflow():
     repository = os.environ.get("INFRAPILOT_GITHUB_REPOSITORY", "")
     revision = os.environ.get("INFRAPILOT_GITHUB_WORKFLOW_SHA", "")
     if not re.fullmatch(r"[A-Za-z0-9_-]+/[A-Za-z0-9][A-Za-z0-9_.-]*", repository):
         raise ValueError("Configure the approved GitHub workflow repository as OWNER/REPO.")
     if not re.fullmatch(r"[a-f0-9]{40}", revision):
         raise ValueError("Configure the approved InfraPilot workflow revision as a full commit SHA.")
+    return repository, revision
 
-    prefix = f"repos/{repository}/actions"
-    run = github_json(f"{prefix}/runs/{run_id}")
+
+def package_repository(repository):
+    return f"ghcr.io/{repository.lower()}-java-preview"
+
+
+def validate_run(run, run_id, repository, revision):
     attempt = run.get("run_attempt")
     if (
         run.get("id") != run_id or type(attempt) is not int or attempt < 1
@@ -62,10 +66,20 @@ def fetch_report(run_id, archive_path=None):
         or (run.get("head_repository") or {}).get("full_name", "").lower() != repository.lower()
     ):
         raise ValueError("The GitHub run does not match the approved workflow revision.")
+    return attempt
+
+
+def fetch_report(run_id, archive_path=None, *, metadata=github_json):
+    if type(run_id) is not int or run_id < 1:
+        raise ValueError("Enter a positive GitHub Actions run ID.")
+    repository, revision = approved_workflow()
+    prefix = f"repos/{repository}/actions"
+    run = metadata(f"{prefix}/runs/{run_id}")
+    attempt = validate_run(run, run_id, repository, revision)
     if run.get("status") != "completed" or run.get("conclusion") != "success":
         raise ValueError("The GitHub Actions build must complete successfully.")
 
-    listing = github_json(f"{prefix}/runs/{run_id}/artifacts?per_page=100")
+    listing = metadata(f"{prefix}/runs/{run_id}/artifacts?per_page=100")
     artifacts = listing.get("artifacts")
     if not isinstance(artifacts, list) or listing.get("total_count") != len(artifacts):
         raise ValueError("Could not verify the complete list of GitHub artifacts.")
@@ -87,11 +101,11 @@ def fetch_report(run_id, archive_path=None):
     if len(archive) != size or "sha256:" + hashlib.sha256(archive).hexdigest() != digest:
         raise ValueError("The report ZIP does not match GitHub's artifact size and SHA-256.")
     report = parse_archive(archive)
-    expected_repository = f"ghcr.io/{repository.lower()}-java-preview"
+    expected_repository = package_repository(repository)
     if (
         report.provider != "github-actions" or report.policy != "local-github-actions"
         or report.build_id != f"{run_id}:{attempt}"
-        or report.repository != "davidakud1-eng/dp-mywebapp"
+        or report.repository != APP_REPOSITORY
         or not report.image or report.image.split("@", 1)[0] != expected_repository
     ):
         raise ValueError("The report does not match the approved run, policy, app, or image repository.")

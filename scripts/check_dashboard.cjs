@@ -2,11 +2,11 @@
 const assert = require("node:assert/strict");
 const { chromium } = require("playwright");
 
-async function submit(page) {
+async function submit(page, profile = "jenkins-kind") {
   await page.getByText("Create preview", { exact: true }).click();
-  await page.getByLabel("Repository (owner/name)").fill(process.env.INFRAPILOT_JENKINS_REPOSITORY);
+  await page.getByLabel("Repository (owner/name)").fill(profile === "github-actions-kind" ? "davidakud1-eng/dp-mywebapp" : process.env.INFRAPILOT_JENKINS_REPOSITORY);
   await page.getByLabel("Full commit SHA").fill(process.env.INFRAPILOT_ACCEPTANCE_COMMIT);
-  await page.getByLabel("Workflow").selectOption("jenkins-kind");
+  await page.getByLabel("Workflow").selectOption(profile);
   await page.getByRole("button", { name: "Queue preview" }).click();
   await page.getByText("Preview queued.", { exact: true }).waitFor();
   const run = new URL(page.url()).searchParams.get("run");
@@ -40,7 +40,7 @@ async function verify(page, run, image, state) {
 
 async function main() {
   const [action, run, image] = process.argv.slice(2);
-  assert.ok(["submit", "ready", "end", "cleaned"].includes(action));
+  assert.ok(["submit", "submit-github-actions", "ready", "end", "cleaned"].includes(action));
   const url = new URL("/dashboard", process.env.INFRAPILOT_API_URL);
   if (run) url.searchParams.set("run", run);
 
@@ -49,8 +49,8 @@ async function main() {
     const page = await browser.newPage();
     page.setDefaultTimeout(15000);
     await page.goto(url.href);
-    if (action === "submit") {
-      await submit(page);
+    if (action === "submit" || action === "submit-github-actions") {
+      await submit(page, action === "submit-github-actions" ? "github-actions-kind" : undefined);
     } else if (action === "end") {
       await page.locator("#content").getByText(run, { exact: true }).waitFor();
       page.once("dialog", dialog => dialog.accept());

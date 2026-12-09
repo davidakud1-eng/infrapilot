@@ -307,3 +307,21 @@ The GitHub Actions acceptance job provisions disposable PostgreSQL and kind
 services, imports the report from GitHub, opens the Java app in Chromium,
 ends the preview and checks that the URL returns HTTP 410. It also verifies
 that a neighboring preview still responds and the registry secret remains.
+
+## 29. Start a GitHub Actions preview from the dashboard
+
+Selecting **GitHub Actions to kind** queues a request for that profile.
+The worker confirms that the application commit is reachable from the
+app's main branch and that the build repository's main branch matches the
+operator's approved revision. It records dispatch intent in PostgreSQL
+before calling GitHub's workflow dispatch endpoint.
+
+GitHub returns a run ID, which the worker saves and shows on the dashboard.
+A restarted worker polls that exact ID. A stopped or failed build never
+reaches Helm. If dispatch might have succeeded but the worker has no run
+ID, the run stops for operator review to avoid duplicate builds.
+
+Once GitHub reports success, the worker verifies the pinned workflow
+revision and report artifact through the existing importer. It then checks
+the release policy and deploys the approved digest to kind. The dashboard
+opens and ends the same owned preview used by the manual deployment path.

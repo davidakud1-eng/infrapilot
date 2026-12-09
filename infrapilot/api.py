@@ -29,7 +29,7 @@ class PreviewRequest(BaseModel):
         max_length=180, pattern=r"^[A-Za-z0-9_-]+/[A-Za-z0-9_.-]+$"
     )
     commit: str = Field(pattern=r"^[0-9a-f]{40}$")
-    profile: Literal["local-preview", "jenkins-kind"] = "local-preview"
+    profile: Literal["local-preview", "jenkins-kind", "github-actions-kind"] = "local-preview"
     expires_in_hours: int = Field(default=8, ge=1, le=24)
 
 
@@ -57,6 +57,13 @@ def submit(
     key: Annotated[str, Header(alias="Idempotency-Key", min_length=1, max_length=128)],
 ):
     validate_browser_origin(http_request)
+    if request.profile == "github-actions-kind":
+        if http_request.client is None or http_request.client.host not in {"127.0.0.1", "::1"}:
+            raise HTTPException(403, "Submit GitHub Actions previews from the local InfraPilot host.")
+        from infrapilot.github_actions import APP_REPOSITORY
+
+        if request.repository != APP_REPOSITORY:
+            raise HTTPException(422, f"The GitHub Actions profile supports {APP_REPOSITORY}.")
     payload = request.model_dump()
     with connect() as conn:
         row = conn.execute(

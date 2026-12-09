@@ -1,11 +1,61 @@
-# InfraPilot starter
+# InfraPilot
 
-This is the first build from reference architecture v0.3. The CLI submits a
-preview request to FastAPI. PostgreSQL assigns it a durable run record.
-A separate worker claims the queued run and saves a draft plan. Here,
-`planned` means that a plan exists. The worker has no deployment side effects.
+Create, open, and clean up temporary Kubernetes previews from one dashboard.
+InfraPilot turns an exact source commit into a verified deployment and keeps
+the build evidence and resource ownership attached to the same run.
 
-## Run locally
+## Watch the demo
+
+[Watch the passing browser-to-Kubernetes acceptance run](https://github.com/davidakud1-eng/infrapilot/actions/runs/48341992508).
+The GitHub-hosted runner starts Jenkins, PostgreSQL, a temporary registry,
+and a kind cluster. The test follows the same browser workflow a developer uses.
+
+1. **Create preview.** Select a Java commit and queue a preview from the dashboard.
+2. **Build and verify.** Jenkins runs Maven tests, produces JaCoCo coverage,
+   and publishes a candidate image. Trivy scans the published digest.
+   InfraPilot imports the release evidence and deploys the approved digest with Helm.
+3. **Open preview.** The dashboard opens the running application's homepage.
+4. **End preview.** InfraPilot expires the link and removes the release. The
+   test verifies that the old URL returns HTTP 410 and a neighboring preview
+   still responds.
+
+The run also restarts the worker after it queues Jenkins and verifies that the
+queue receipt survives. Open **Run the live acceptance check** for the evidence.
+To replay the demo, manually run [Jenkins to kind acceptance](https://github.com/davidakud1-eng/infrapilot/actions/workflows/jenkins-kind-acceptance.yml)
+with `app_commit` set to `6af0ae36633ee5a45e040fd53cd57d8b520d24d5`.
+The hosted demo requires no AWS credentials or local Docker installation.
+
+## Architecture
+
+```mermaid
+flowchart LR
+    U["Dashboard and CLI"] --> A["FastAPI"]
+    A --> P[("PostgreSQL")]
+    W["Preview worker"] <--> P
+    W --> J["Jenkins"]
+    J --> R["Image registry"]
+    J --> T["Trivy"]
+    T --> R
+    W --> H["Helm"]
+    H --> K["kind cluster"]
+    K --> R
+    A -->|Open preview| K
+```
+
+PostgreSQL stores each request, Jenkins receipt, release decision, deployment,
+and cleanup status. The worker resumes from those records. Cleanup checks
+namespace identity and release ownership before deleting anything.
+The [walkthrough](WALKTHROUGH.md) follows the code path and the
+[release notes](docs/releases/v0.16.0.md) record what was verified.
+
+### Current scope
+
+The live demo covers Jenkins, the Java sample, and kind. The local dashboard
+runs on loopback and is designed for a single operator. The EKS deployment
+path is implemented and awaits live validation. GitHub Actions hosts the
+acceptance test, and Jenkins builds the application.
+
+## Run the local planning demo
 
 With Python 3.11+ and Docker Compose, run from this directory:
 
@@ -64,7 +114,7 @@ kubectl --context kind-infrapilot -n infrapilot-preview port-forward service/REL
 Open http://127.0.0.1:8080/. To remove this preview, run
 `helm uninstall RELEASE --kube-context kind-infrapilot --namespace infrapilot-preview`.
 Use the recorded target to inspect and clean up an interrupted or failed
-deployment. Each run accepts one deployment attempt. Real CI gates are a future step.
+deployment. Each run accepts one deployment attempt. This sample uses the simulated gate. The Jenkins-to-kind workflow above uses real CI evidence.
 
 ## Enable expiration cleanup
 
@@ -294,8 +344,9 @@ to inspect the request, Jenkins status, CI evidence, deployment and
 cleanup. Select **Refresh** to reload saved progress. Run IDs in the page
 URL can be reopened on the same local InfraPilot instance.
 
-The dashboard is read-only. Run submission and operator commands remain
-in the CLI. Use the same loopback-only API setup described above.
+The dashboard also supports creating and ending local previews. The CLI
+remains available for operator workflows. Use the same loopback-only API
+setup described above.
 
 ## Submit one automated Jenkins preview
 

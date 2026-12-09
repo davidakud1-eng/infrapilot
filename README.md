@@ -1,59 +1,52 @@
 # InfraPilot
 
-Create, open, and clean up temporary Kubernetes previews from one dashboard.
-InfraPilot turns an exact source commit into a verified deployment and keeps
-the build evidence and resource ownership attached to the same run.
+InfraPilot is a self-service dashboard for temporary Kubernetes environments.
+Choose an approved project and an exact source commit, then follow the build,
+deployment, and cleanup in one run. InfraPilot verifies CI evidence before
+deploying the approved image digest with Helm. Developers can open the
+preview, end it early, or let it expire.
 
-## Watch the demo
+## See it work
 
-[Watch the passing browser-to-Kubernetes acceptance run](https://github.com/davidakud1-eng/infrapilot/actions/runs/48341992508).
-The GitHub-hosted runner starts Jenkins, PostgreSQL, a temporary registry,
-and a kind cluster. The test follows the same browser workflow a developer uses.
+| Verified workflow | What the live test proves |
+|---|---|
+| [GitHub Actions to kind #5](https://github.com/davidakud1-eng/infrapilot/actions/runs/48402286369) | Two catalog projects were built from the dashboard and deployed side by side. A restarted worker tracked the original build IDs. Ending one preview returned HTTP 410 for its old URL while the other stayed reachable. |
+| [Jenkins to kind #13](https://github.com/davidakud1-eng/infrapilot/actions/runs/48341992508) | A browser request triggered Jenkins, the queue receipt survived a worker restart, and the approved image was deployed, opened, and safely removed. |
 
-1. **Create preview.** Select a Java commit and queue a preview from the dashboard.
-2. **Build and verify.** Jenkins runs Maven tests, produces JaCoCo coverage,
-   and publishes a candidate image. Trivy scans the published digest.
-   InfraPilot imports the release evidence and deploys the approved digest with Helm.
-3. **Open preview.** The dashboard opens the running application's homepage.
-4. **End preview.** InfraPilot expires the link and removes the release. The
-   test verifies that the old URL returns HTTP 410 and a neighboring preview
-   still responds.
-
-The run also restarts the worker after it queues Jenkins and verifies that the
-queue receipt survives. Open **Run the live acceptance check** for the evidence.
-To replay the demo, manually run [Jenkins to kind acceptance](https://github.com/davidakud1-eng/infrapilot/actions/workflows/jenkins-kind-acceptance.yml)
-with `app_commit` set to `6af0ae36633ee5a45e040fd53cd57d8b520d24d5`.
-The hosted demo requires no AWS credentials or local Docker installation.
+The [demo guide](docs/DEMO.md) shows how to record the real two-project test
+on a GitHub-hosted runner. The [v0.17.0 release notes](docs/releases/v0.17.0.md)
+summarize the portfolio milestone.
 
 ## Architecture
 
 ```mermaid
-flowchart LR
-    U["Dashboard and CLI"] --> A["FastAPI"]
-    A --> P[("PostgreSQL")]
-    W["Preview worker"] <--> P
-    W --> J["Jenkins"]
-    J --> R["Image registry"]
-    J --> T["Trivy"]
-    T --> R
-    W --> H["Helm"]
-    H --> K["kind cluster"]
-    K --> R
-    A -->|Open preview| K
+flowchart TD
+    A["Dashboard or CLI"] --> B["FastAPI"]
+    B --> D[("PostgreSQL run state")]
+    C["Approved project catalog"] --> B
+    D <--> W["Preview worker"]
+    W --> CI{"Build provider"}
+    CI --> J["Jenkins"]
+    CI --> G["GitHub Actions"]
+    J --> E["Build evidence and image digest"]
+    G --> E
+    E --> V{"Release gate"}
+    V -->|Passed| H["Helm deployment on kind"]
+    V -->|Blocked| X["Record failure"]
+    H --> R["Verify and open preview"]
+    R --> T["End or expire preview"]
+    T --> F["Remove owned release"]
 ```
 
-PostgreSQL stores each request, Jenkins receipt, release decision, deployment,
-and cleanup status. The worker resumes from those records. Cleanup checks
-namespace identity and release ownership before deleting anything.
-The [walkthrough](WALKTHROUGH.md) follows the code path and the
-[release notes](docs/releases/v0.16.0.md) record what was verified.
+The catalog supplies source and deployment settings for GitHub Actions
+projects. Jenkins uses operator configuration. PostgreSQL stores the request,
+build receipt, release decision, and deployment state so the worker can
+resume. Cleanup checks namespace identity and release ownership. The
+[implementation walkthrough](WALKTHROUGH.md) follows the code path.
 
-### Current scope
-
-The live demo covers Jenkins, the Java sample, and kind. The local dashboard
-runs on loopback and is designed for a single operator. The EKS deployment
-path is implemented and awaits live validation. GitHub Actions hosts the
-acceptance test, and Jenkins builds the application.
+The live acceptance tests use kind and require no AWS credentials. The
+dashboard is designed for a single local operator. EKS deployment awaits
+live validation on AWS.
 
 ## Run the local planning demo
 

@@ -11,6 +11,11 @@ on:
         description: Reviewed InfraPilot build commit. Leave blank for automatic dispatch from this revision.
         required: false
         type: string
+      record_demo:
+        description: Record the browser demo
+        required: false
+        default: false
+        type: boolean
       app_commit:
         description: Full commit SHA from davidakud1-eng/dp-mywebapp used by the build
         required: true
@@ -50,6 +55,7 @@ jobs:
           INFRAPILOT_GITHUB_WORKFLOW_SHA: ${{ inputs.workflow_sha || github.sha }}
           INFRAPILOT_ACCEPTANCE_GITHUB_RUN: ${{ inputs.build_run_id }}
           INFRAPILOT_ACCEPTANCE_COMMIT: ${{ inputs.app_commit }}
+          INFRAPILOT_DEMO_DIR: ${{ inputs.record_demo && !inputs.build_run_id && format('{0}/infrapilot-demo', runner.temp) || '' }}
         run: bash scripts/accept-kind.sh --github-actions 2>&1 | tee acceptance.log
 
       - name: Upload acceptance log
@@ -60,3 +66,24 @@ jobs:
           path: acceptance.log
           if-no-files-found: ignore
           retention-days: 7
+
+      - name: Assemble the browser demo
+        if: inputs.record_demo && !inputs.build_run_id
+        shell: bash
+        run: |
+          cd "$RUNNER_TEMP/infrapilot-demo"
+          shopt -s nullglob
+          clips=(0[1-7]-*.webm)
+          test "${#clips[@]}" -eq 7
+          printf "file '%s'\n" "${clips[@]}" > clips.txt
+          ffmpeg -hide_banner -loglevel error -f concat -safe 1 -i clips.txt \
+            -an -c:v libx264 -pix_fmt yuv420p -movflags +faststart infrapilot-demo.mp4
+
+      - name: Upload the browser demo
+        if: inputs.record_demo && !inputs.build_run_id
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
+        with:
+          name: infrapilot-portfolio-demo
+          path: ${{ runner.temp }}/infrapilot-demo/infrapilot-demo.mp4
+          if-no-files-found: error
+          retention-days: 30

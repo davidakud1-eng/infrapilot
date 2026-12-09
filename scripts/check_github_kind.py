@@ -32,10 +32,17 @@ def create_pull_secret():
         )
 
 
-def browser(action, run_id, image, *args):
-    subprocess.run(
-        ["node", "scripts/check_dashboard.cjs", action, run_id, image, *args],
-        check=True, timeout=90,
+def browser(action, *args, clip=None, commit=None):
+    env = os.environ.copy()
+    folder = env.get("INFRAPILOT_DEMO_DIR")
+    if folder and clip:
+        env["INFRAPILOT_DEMO_CLIP"] = str(Path(folder) / (clip + ".webm"))
+    if commit:
+        env["INFRAPILOT_ACCEPTANCE_COMMIT"] = commit
+    return subprocess.run(
+        ["node", "scripts/check_dashboard.cjs", action, *args],
+        env=env, capture_output=action == "submit-github-actions",
+        text=True, check=True, timeout=90,
     )
 
 
@@ -44,10 +51,8 @@ def read_status(run):
 
 
 def automate(target, project_id, commit):
-    result = subprocess.run(
-        ["node", "scripts/check_dashboard.cjs", "submit-github-actions", project_id],
-        env={**os.environ, "INFRAPILOT_ACCEPTANCE_COMMIT": commit}, capture_output=True, text=True, check=True, timeout=90,
-    )
+    clip = "01-queue-dp" if project_id == "dp-mywebapp" else "02-queue-status"
+    result = browser("submit-github-actions", project_id, clip=clip, commit=commit)
     run = str(UUID(result.stdout.strip()))
     worker = (
         "worker-github-actions-kind", *target,
@@ -133,15 +138,15 @@ def main():
     else:
         run_id, image = automate(target, "dp-mywebapp", os.environ["INFRAPILOT_ACCEPTANCE_COMMIT"])
         status_run, status_image = automate(target, "catalog-status", os.environ["GITHUB_SHA"])
-        browser("ready", status_run, status_image, "InfraPilot Status")
-    browser("ready", run_id, image)
+        browser("ready", status_run, status_image, "InfraPilot Status", clip="03-open-status")
+    browser("ready", run_id, image, clip="04-open-dp")
     print(f"PASS: deployed {image} and opened the Java preview in Chromium", flush=True)
 
-    browser("end", run_id, image)
+    browser("end", run_id, image, clip="05-end-dp")
     cli("worker", "--once", "--cleanup-context", CONTEXT, "--kind-ci-cleanup-namespace", preview.NAMESPACE)
-    browser("cleaned", run_id, image)
+    browser("cleaned", run_id, image, clip="06-cleaned-dp")
     if not build_id:
-        browser("ready", status_run, status_image, "InfraPilot Status")
+        browser("ready", status_run, status_image, "InfraPilot Status", clip="07-status-still-live")
         print("PASS: the second catalog project stayed healthy after ending the first", flush=True)
     preview.check_endpoint(CONTEXT, deployment(neighbor)["target"]["release"])
     # The pull secret belongs to the operator and can serve other releases.

@@ -13,7 +13,7 @@ from urllib.error import URLError
 import psycopg
 
 from check_preview import CONTEXT, api_ready, cli, deployment, plan, require, wait_for
-from infrapilot import preview
+from infrapilot import catalog, preview
 from infrapilot.db import initialize
 
 PULL_SECRET = "github-packages"
@@ -32,9 +32,9 @@ def create_pull_secret():
         )
 
 
-def browser(action, run_id, image):
+def browser(action, run_id, image, *args):
     subprocess.run(
-        ["node", "scripts/check_dashboard.cjs", action, run_id, image],
+        ["node", "scripts/check_dashboard.cjs", action, run_id, image, *args],
         check=True, timeout=90,
     )
 
@@ -43,18 +43,20 @@ def read_status(run):
     return json.loads(cli("status", run).stdout)
 
 
-def automate(target, image_repository):
+def automate(target, project_id, commit):
     result = subprocess.run(
-        ["node", "scripts/check_dashboard.cjs", "submit-github-actions"],
-        capture_output=True, text=True, check=True, timeout=90,
+        ["node", "scripts/check_dashboard.cjs", "submit-github-actions", project_id],
+        env={**os.environ, "INFRAPILOT_ACCEPTANCE_COMMIT": commit}, capture_output=True, text=True, check=True, timeout=90,
     )
     run = str(UUID(result.stdout.strip()))
     worker = (
-        "worker-github-actions-kind", *target, "--image-repository", image_repository,
+        "worker-github-actions-kind", *target,
         "--image-pull-secret", PULL_SECRET, "--once",
     )
     cli(*worker)
-    dispatched = read_status(run)["automation"]
+    queued = read_status(run)
+    require(queued["request"]["project_id"] == project_id, "Incorrect catalog project")
+    dispatched = queued["automation"]
     require(dispatched["stage"] == "queued", f"Dispatch did not queue a build: {dispatched}")
     receipt = dispatched["github_run_id"]
     print(f"PASS: browser submission triggered GitHub Actions run {receipt}", flush=True)
@@ -75,7 +77,11 @@ def automate(target, image_repository):
             require(evidence["provenance"]["source"] == "github-actions-api", "Unexpected evidence provenance")
             require(evidence["decision"]["eligible"], "GitHub Actions evidence is ineligible")
             require(state["deployment"]["status"] == "ready", "Deployment failed verification")
-            require(state["deployment"]["target"]["image"] == evidence["report"]["image"], "Deployed image mismatch")
+            project = catalog.resolve(project_id)
+            image = evidence["report"]["image"]
+            require(image.split("@")[0] == project["image_repository"], "Incorrect project image repository")
+            require(state["deployment"]["target"]["image"] == image, "Deployed image mismatch")
+            require(state["deployment"]["target"]["health_path"] == project["health_path"], "Incorrect health path")
             print(f"PASS: restarted worker deployed the verified image from GitHub Actions run {receipt}", flush=True)
             return run, evidence["report"]["image"]
         time.sleep(8)
@@ -125,13 +131,18 @@ def main():
     if build_id:
         run_id, image = deploy_prebuilt(target, image_repository, build_id)
     else:
-        run_id, image = automate(target, image_repository)
+        run_id, image = automate(target, "dp-mywebapp", os.environ["INFRAPILOT_ACCEPTANCE_COMMIT"])
+        status_run, status_image = automate(target, "catalog-status", os.environ["GITHUB_SHA"])
+        browser("ready", status_run, status_image, "InfraPilot Status")
     browser("ready", run_id, image)
     print(f"PASS: deployed {image} and opened the Java preview in Chromium", flush=True)
 
     browser("end", run_id, image)
     cli("worker", "--once", "--cleanup-context", CONTEXT, "--kind-ci-cleanup-namespace", preview.NAMESPACE)
     browser("cleaned", run_id, image)
+    if not build_id:
+        browser("ready", status_run, status_image, "InfraPilot Status")
+        print("PASS: the second catalog project stayed healthy after ending the first", flush=True)
     preview.check_endpoint(CONTEXT, deployment(neighbor)["target"]["release"])
     # The pull secret belongs to the operator and can serve other releases.
     preview.command("kubectl", *target, "get", "secret", PULL_SECRET, "-o", "name")

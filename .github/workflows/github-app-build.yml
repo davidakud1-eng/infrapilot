@@ -3,8 +3,13 @@ name: GitHub Actions application build
 on:
   workflow_dispatch:
     inputs:
+      project:
+        description: Project ID from the approved InfraPilot catalog
+        required: false
+        default: dp-mywebapp
+        type: string
       app_commit:
-        description: Full commit SHA from davidakud1-eng/dp-mywebapp
+        description: Full commit SHA from the selected project
         required: true
         type: string
 
@@ -17,7 +22,7 @@ jobs:
     runs-on: ubuntu-24.04
     timeout-minutes: 20
     env:
-      APP_REPOSITORY: davidakud1-eng/dp-mywebapp
+      PROJECT_ID: ${{ inputs.project }}
       APP_COMMIT: ${{ inputs.app_commit }}
     steps:
       - name: Check out InfraPilot
@@ -25,10 +30,25 @@ jobs:
         with:
           persist-credentials: false
 
-      - name: Fetch the exact application commit
+      - name: Resolve the approved project
         shell: bash
         run: |
+          python3 -m venv "$RUNNER_TEMP/infrapilot-venv"
+          "$RUNNER_TEMP/infrapilot-venv/bin/python" -m pip install .
+          echo "$RUNNER_TEMP/infrapilot-venv/bin" >> "$GITHUB_PATH"
+          project=$("$RUNNER_TEMP/infrapilot-venv/bin/python" -m infrapilot.catalog "$PROJECT_ID" "$GITHUB_REPOSITORY")
+          echo "APP_REPOSITORY=$(jq -er '.repository' <<< "$project")" >> "$GITHUB_ENV"
+          echo "APP_PATH=source/$(jq -er '.source_path' <<< "$project")" >> "$GITHUB_ENV"
+          echo "IMAGE_REPOSITORY=$(jq -er '.image_repository' <<< "$project")" >> "$GITHUB_ENV"
+
+      - name: Fetch the approved application commit
+        shell: bash
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: |
           [[ "$APP_COMMIT" =~ ^[0-9a-f]{40}$ ]]
+          comparison=$(gh api "repos/$APP_REPOSITORY/compare/$APP_COMMIT...main?per_page=1" --jq '.status')
+          [[ "$comparison" == ahead || "$comparison" == identical ]]
           git init source
           git -C source fetch --depth=1 "https://github.com/$APP_REPOSITORY.git" "$APP_COMMIT"
           git -C source checkout --detach FETCH_HEAD
@@ -45,15 +65,12 @@ jobs:
         run: |
           export JAVA_HOME="$JAVA_HOME_21_X64"
           export PATH="$JAVA_HOME/bin:$PATH"
-          mvn -B --no-transfer-progress -f source/pom.xml verify
-          test -s source/target/site/jacoco/jacoco.xml
+          mvn -B --no-transfer-progress -f "$APP_PATH/pom.xml" verify
+          test -s "$APP_PATH/target/site/jacoco/jacoco.xml"
 
       - name: Install evidence tools
         shell: bash
         run: |
-          python3 -m venv "$RUNNER_TEMP/infrapilot-venv"
-          "$RUNNER_TEMP/infrapilot-venv/bin/python" -m pip install .
-          echo "$RUNNER_TEMP/infrapilot-venv/bin" >> "$GITHUB_PATH"
           archive=trivy_0.77.0_Linux-64bit.tar.gz
           curl -fsSL --retry 3 --max-time 120 \
             "https://github.com/aquasecurity/trivy/releases/download/v0.77.0/$archive" \
@@ -75,12 +92,12 @@ jobs:
       - name: Publish the candidate image and capture its digest
         shell: bash
         run: |
-          repository="ghcr.io/${GITHUB_REPOSITORY,,}-java-preview"
+          repository="$IMAGE_REPOSITORY"
           tag="${repository}:run-${GITHUB_RUN_ID}-${GITHUB_RUN_ATTEMPT}"
           docker buildx build --platform linux/amd64 --push --tag "$tag" \
             --label "org.opencontainers.image.source=https://github.com/$GITHUB_REPOSITORY" \
             --label "org.opencontainers.image.revision=$APP_COMMIT" \
-            --metadata-file "$RUNNER_TEMP/build-metadata.json" source
+            --metadata-file "$RUNNER_TEMP/build-metadata.json" "$APP_PATH"
           digest=$(jq -er '."containerimage.digest" | select(test("^sha256:[0-9a-f]{64}$"))' \
             "$RUNNER_TEMP/build-metadata.json")
           echo "PUBLISHED_IMAGE=$repository@$digest" >> "$GITHUB_ENV"
@@ -116,7 +133,7 @@ jobs:
         with:
           name: java-check-results
           path: |
-            source/target/site/jacoco/jacoco.xml
+            ${{ env.APP_PATH }}/target/site/jacoco/jacoco.xml
             trivy-report.json
           if-no-files-found: ignore
           retention-days: 7

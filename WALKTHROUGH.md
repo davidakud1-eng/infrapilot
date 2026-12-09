@@ -325,3 +325,17 @@ Once GitHub reports success, the worker verifies the pinned workflow
 revision and report artifact through the existing importer. It then checks
 the release policy and deploys the approved digest to kind. The dashboard
 opens and ends the same owned preview used by the manual deployment path.
+
+## 30. Onboard two applications through the catalog
+
+Both the API and the pinned GitHub Actions workflow resolve the same
+catalog entry. The browser submits a project ID, commit and lifetime. The
+API stores the resolved source, build and deployment settings with the run,
+and the worker compares that snapshot with the current catalog before
+dispatching. The build produces evidence for the selected source and GHCR
+package. The worker verifies both when importing the report.
+
+The Helm release uses the catalog port and health path. Recovery reads
+the original health path from the stored deployment target. The hosted
+acceptance flow checks both applications in Chromium, ends one preview,
+and verifies that the remaining project still responds.

@@ -1,2 +1,4 @@
 image: ""
 imagePullSecret: ""
+containerPort: 8080
+healthPath: /actuator/health

@@ -82,7 +82,7 @@ def main():
         preview_worker = commands.add_parser(name)
         preview_worker.add_argument("--context", required=True)
         preview_worker.add_argument("--namespace", required=True)
-        preview_worker.add_argument("--image-repository", required=True)
+        preview_worker.add_argument("--image-repository", required=name == "worker-jenkins-kind")
         preview_worker.add_argument("--once", action="store_true")
         if name == "worker-github-actions-kind":
             preview_worker.add_argument("--image-pull-secret")

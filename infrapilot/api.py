@@ -9,6 +9,7 @@ from fastapi.staticfiles import StaticFiles
 from psycopg.types.json import Jsonb
 from pydantic import BaseModel, ConfigDict, Field
 
+from infrapilot import catalog
 from infrapilot.db import connect
 from infrapilot.preview_access import NO_CACHE, read_preview
 
@@ -25,9 +26,10 @@ def dashboard():
 class PreviewRequest(BaseModel):
     model_config = ConfigDict(extra="forbid", strict=True)
 
-    repository: str = Field(
-        max_length=180, pattern=r"^[A-Za-z0-9_-]+/[A-Za-z0-9_.-]+$"
+    repository: str | None = Field(
+        default=None, max_length=180, pattern=r"^[A-Za-z0-9_-]+/[A-Za-z0-9_.-]+$"
     )
+    project_id: str | None = Field(default=None, pattern=r"^[a-z0-9]+(?:-[a-z0-9]+)*$", max_length=80)
     commit: str = Field(pattern=r"^[0-9a-f]{40}$")
     profile: Literal["local-preview", "jenkins-kind", "github-actions-kind"] = "local-preview"
     expires_in_hours: int = Field(default=8, ge=1, le=24)
@@ -49,6 +51,14 @@ def validate_browser_origin(request: Request, *, required=False):
             raise HTTPException(403, "Open InfraPilot from a local browser address.")
 
 
+@app.get("/projects")
+def list_projects():
+    return [
+        {"id": key, "name": project.name, "profile": f"{project.provider}-kind"}
+        for key, project in catalog.projects().items()
+    ]
+
+
 @app.post("/runs", status_code=202)
 def submit(
     request: PreviewRequest,
@@ -57,14 +67,21 @@ def submit(
     key: Annotated[str, Header(alias="Idempotency-Key", min_length=1, max_length=128)],
 ):
     validate_browser_origin(http_request)
+    payload = request.model_dump(exclude={"project_id"})
     if request.profile == "github-actions-kind":
         if http_request.client is None or http_request.client.host not in {"127.0.0.1", "::1"}:
             raise HTTPException(403, "Submit GitHub Actions previews from the local InfraPilot host.")
-        from infrapilot.github_actions import APP_REPOSITORY
-
-        if request.repository != APP_REPOSITORY:
-            raise HTTPException(422, f"The GitHub Actions profile supports {APP_REPOSITORY}.")
-    payload = request.model_dump()
+        try:
+            project = catalog.resolve(request.project_id or catalog.DEFAULT_PROJECT)
+        except ValueError as error:
+            raise HTTPException(422, str(error)) from error
+        if request.repository is not None and request.repository != project["repository"]:
+            raise HTTPException(422, "The repository must match the selected project.")
+        if request.project_id is not None:
+            payload.update(project_id=request.project_id, project=project)
+        payload["repository"] = project["repository"]
+    elif request.project_id is not None or request.repository is None:
+        raise HTTPException(422, "Provide a repository for this workflow.")
     with connect() as conn:
         row = conn.execute(
             """

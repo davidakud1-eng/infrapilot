@@ -10,12 +10,12 @@ from urllib.error import HTTPError, URLError
 from urllib.request import Request, urlopen
 from zipfile import BadZipFile, ZipFile
 
+from infrapilot import catalog
 from infrapilot.evidence import BuildReport
 
 ARTIFACT_NAME = "infrapilot-build-report"
 REPORT_PATH = ARTIFACT_NAME + ".json"
 WORKFLOW = ".github/workflows/github-app-build.yml"
-APP_REPOSITORY = "davidakud1-eng/dp-mywebapp"
 MAX_ARCHIVE = 131_072
 MAX_REPORT = 65_536
 
@@ -53,7 +53,7 @@ def approved_workflow():
 
 
 def package_repository(repository):
-    return f"ghcr.io/{repository.lower()}-java-preview"
+    return catalog.resolve(catalog.DEFAULT_PROJECT, repository)["image_repository"]
 
 
 def validate_run(run, run_id, repository, revision):
@@ -69,7 +69,7 @@ def validate_run(run, run_id, repository, revision):
     return attempt
 
 
-def fetch_report(run_id, archive_path=None, *, metadata=github_json):
+def fetch_report(run_id, archive_path=None, *, metadata=github_json, project=None):
     if type(run_id) is not int or run_id < 1:
         raise ValueError("Enter a positive GitHub Actions run ID.")
     repository, revision = approved_workflow()
@@ -101,12 +101,12 @@ def fetch_report(run_id, archive_path=None, *, metadata=github_json):
     if len(archive) != size or "sha256:" + hashlib.sha256(archive).hexdigest() != digest:
         raise ValueError("The report ZIP does not match GitHub's artifact size and SHA-256.")
     report = parse_archive(archive)
-    expected_repository = package_repository(repository)
+    project = project or catalog.resolve(catalog.DEFAULT_PROJECT, repository)
     if (
         report.provider != "github-actions" or report.policy != "local-github-actions"
         or report.build_id != f"{run_id}:{attempt}"
-        or report.repository != APP_REPOSITORY
-        or not report.image or report.image.split("@", 1)[0] != expected_repository
+        or report.repository != project["repository"]
+        or not report.image or report.image.split("@", 1)[0] != project["image_repository"]
     ):
         raise ValueError("The report does not match the approved run, policy, app, or image repository.")
     return report, {

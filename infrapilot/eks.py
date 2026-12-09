@@ -32,6 +32,7 @@ def accepted_build(evidence, image_repository, kind_ci=False, *, provider="jenki
 def deploy_eks(
     run_id, context, namespace, image_repository, *,
     kind_ci=False, provider="jenkins", image_pull_secret=None,
+    port=8080, health_path="/actuator/health",
 ):
     validate_target(context, namespace)
     if kind_ci != context.startswith("kind-"):
@@ -57,6 +58,8 @@ def deploy_eks(
         helm_values = (
             "--set-string", f"image={report.image}",
             "--set-string", f"ownerRun={run_id}",
+            "--set", f"containerPort={port}",
+            "--set-string", f"healthPath={health_path}",
         )
         if image_pull_secret:
             secret_type = command(
@@ -69,7 +72,7 @@ def deploy_eks(
             helm_values += ("--set-string", f"imagePullSecret={image_pull_secret}")
         target = {
             "profile": "kind-ci" if kind_ci else "eks-java", "context": context, "namespace": namespace,
-            "release": release, "image": report.image,
+            "release": release, "image": report.image, "health_path": health_path,
             "namespace_uid": namespace_uid(context, namespace),
         }
         claimed = conn.execute(
@@ -193,7 +196,7 @@ def check_image(target):
 def check_health(target):
     path = (
         f"/api/v1/namespaces/{target['namespace']}/services/"
-        f"{target['release']}:http/proxy/actuator/health"
+        f"{target['release']}:http/proxy{target.get('health_path', '/actuator/health')}"
     )
     health = json.loads(command(
         *kubectl_for(target), "--request-timeout=15s", "get", "--raw", path, timeout=20,

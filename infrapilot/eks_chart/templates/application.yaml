@@ -26,7 +26,7 @@ spec:
           image: {{ $image | quote }}
           ports:
             - name: http
-              containerPort: 8080
+              containerPort: {{ .Values.containerPort }}
           resources:
             requests:
               cpu: 100m
@@ -36,7 +36,7 @@ spec:
               memory: 512Mi
           readinessProbe:
             httpGet:
-              path: /actuator/health
+              path: {{ .Values.healthPath | quote }}
               port: http
 ---
 apiVersion: v1

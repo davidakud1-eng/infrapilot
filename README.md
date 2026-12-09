@@ -491,3 +491,31 @@ acceptance** from `main`, supply the app commit, and leave `build_run_id`
 and `workflow_sha` blank. The test dispatches a new build, verifies that a
 restarted worker follows the same run ID, opens the app and checks cleanup.
 To exercise an existing build, supply its run ID and reviewed workflow SHA.
+
+### Onboard a second project
+
+The versioned GitHub Actions project catalog lives in
+`infrapilot/projects.json`. Each entry sets the approved source
+repository, CI provider, GHCR package suffix, build directory, container
+port, and health path. The shared Java workflow expects a Maven project
+with a Dockerfile, a JaCoCo report in `target/site/jacoco`, and a health
+endpoint returning `{"status":"UP"}`. Use `@workflow` for a project
+stored in the workflow repository.
+
+The included **InfraPilot Status** app lives in `examples/catalog-status`.
+It builds to its own GHCR package, listens on port 8090, and uses
+`/healthz`. The existing **DP DevSecOps Platform** project retains its
+package and health settings. Both are selectable under **GitHub Actions
+to kind**. Enter a full SHA reachable from the selected source's main
+branch. For **InfraPilot Status**, use the InfraPilot main SHA.
+
+A browser request records the resolved project settings with the run. A
+changed catalog entry requires a fresh request. Review the catalog and
+workflow together when updating the approved InfraPilot revision. The
+GitHub Actions worker gets each image repository from the catalog. The
+existing Jenkins workflow continues to use its operator configuration.
+
+Run **GitHub Actions to kind acceptance** on main with the Java
+`app_commit` and leave `build_run_id` and `workflow_sha` blank. The
+workflow builds both projects, opens their previews in Chromium, ends the
+DP preview, and checks that **InfraPilot Status** still responds.

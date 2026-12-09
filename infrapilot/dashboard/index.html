@@ -18,10 +18,14 @@
       <summary>Create preview</summary>
       <form id="create-preview">
         <div class="create-fields">
-          <div>
+          <div id="repository-field">
             <label for="repository">Repository (owner/name)</label>
             <input id="repository" name="repository" required maxlength="180"
                    placeholder="example/payments" autocomplete="off" spellcheck="false">
+          </div>
+          <div id="project-field" hidden>
+            <label for="project-id">Project</label>
+            <select id="project-id" name="project_id" required disabled></select>
           </div>
           <div>
             <label for="commit">Full commit SHA</label>

@@ -103,7 +103,7 @@ function renderDetails(run) {
   const deployment = run.deployment;
   const target = deployment?.target;
   section("Request", [
-    ["Run ID", run.id], ["Commit", run.request.commit], ["Requested", time(run.created_at)],
+    ["Project", run.request.project?.name], ["Run ID", run.id], ["Commit", run.request.commit], ["Requested", time(run.created_at)],
     ["Duration", `${run.request.expires_in_hours} hours`],
   ], badge(run.status));
   if (run.automation) {
@@ -237,26 +237,51 @@ const submitPreview = document.querySelector("#submit-preview");
 const profileSelect = document.querySelector("#profile");
 let pendingSubmission = null;
 
-profileSelect.addEventListener("change", () => {
+const projectSelect = document.querySelector("#project-id");
+const repositoryInput = document.querySelector("#repository");
+
+async function updateProjectFields() {
+  const catalogWorkflow = profileSelect.value === "github-actions-kind";
+  document.querySelector("#repository-field").hidden = catalogWorkflow;
+  repositoryInput.disabled = catalogWorkflow;
+  document.querySelector("#project-field").hidden = !catalogWorkflow;
+  projectSelect.disabled = !catalogWorkflow;
   const hints = {
     "jenkins-kind": "Requires a running Jenkins-to-kind worker.",
-    "github-actions-kind": "Requires a GitHub Actions-to-kind worker. Use davidakud1-eng/dp-mywebapp.",
+    "github-actions-kind": "Requires a running GitHub Actions-to-kind worker.",
     "local-preview": "Use the local demo worker to plan this request.",
   };
   document.querySelector("#worker-hint").textContent = hints[profileSelect.value];
-});
+  if (!catalogWorkflow || projectSelect.options.length) return;
+  try {
+    const response = await fetch("/projects");
+    if (!response.ok) throw new Error();
+    const projects = await response.json();
+    projectSelect.replaceChildren(...projects
+      .filter(project => project.profile === "github-actions-kind")
+      .map(project => new Option(project.name, project.id)));
+  } catch {
+    if (profileSelect.value === "github-actions-kind") {
+      createStatus.textContent = "Could not load the project catalog. Refresh the page and try again.";
+    }
+  }
+}
+
+profileSelect.addEventListener("change", updateProjectFields);
+updateProjectFields();
 
 createForm.addEventListener("submit", async (event) => {
   event.preventDefault();
   if (submitPreview.disabled) return;
   const fields = new FormData(createForm);
-  const repository = fields.get("repository").trim();
-  if (!/^[A-Za-z0-9_-]+\/[A-Za-z0-9_.-]+$/.test(repository)) {
+  const projectId = fields.get("project_id");
+  const repository = fields.get("repository")?.trim();
+  if (!projectId && !/^[A-Za-z0-9_-]+\/[A-Za-z0-9_.-]+$/.test(repository ?? "")) {
     createStatus.textContent = "Enter the repository as owner/name.";
     return;
   }
   const body = JSON.stringify({
-    repository,
+    ...(projectId ? { project_id: projectId } : { repository }),
     commit: fields.get("commit").trim().toLowerCase(),
     profile: fields.get("profile"),
     expires_in_hours: Number(fields.get("expiry")),

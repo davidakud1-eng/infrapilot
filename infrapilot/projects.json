@@ -1,0 +1,23 @@
+{
+  "version": 1,
+  "projects": {
+    "dp-mywebapp": {
+      "name": "DP DevSecOps Platform",
+      "repository": "davidakud1-eng/dp-mywebapp",
+      "provider": "github-actions",
+      "image_package": "java-preview",
+      "source_path": ".",
+      "port": 8080,
+      "health_path": "/actuator/health"
+    },
+    "catalog-status": {
+      "name": "InfraPilot Status",
+      "repository": "@workflow",
+      "provider": "github-actions",
+      "image_package": "status-preview",
+      "source_path": "examples/catalog-status",
+      "port": 8090,
+      "health_path": "/healthz"
+    }
+  }
+}

@@ -85,14 +85,20 @@ def advance_preview(run, config, previous, checkpoint, *, github):
         return {"stage": "ready"}
 
     deploy_options = {}
+    image_repository = config["image_repository"]
     if github:
-        from infrapilot.github_flow import advance
+        from infrapilot.github_flow import advance, resolve_request
 
+        project = resolve_request(run["request"], config["repository"])
         # Resume from the deployment checkpoint with the saved evidence.
         result = previous if previous["stage"] == "deploying" else advance(
-            run, config, previous, checkpoint,
+            run, config, previous, checkpoint, project,
         )
-        deploy_options = {"provider": "github-actions", "image_pull_secret": config["image_pull_secret"]}
+        deploy_options = {
+            "provider": "github-actions", "image_pull_secret": config["image_pull_secret"],
+            "port": project["port"], "health_path": project["health_path"],
+        }
+        image_repository = project["image_repository"]
     else:
         result = advance_jenkins(run_id)
     if result["stage"] not in {"eligible", "deploying"}:
@@ -100,7 +106,7 @@ def advance_preview(run, config, previous, checkpoint, *, github):
 
     checkpoint({"stage": "deploying"})
     try:
-        deploy_eks(run_id, context, namespace, config["image_repository"], kind_ci=True, **deploy_options)
+        deploy_eks(run_id, context, namespace, image_repository, kind_ci=True, **deploy_options)
     except (ValueError, OSError, subprocess.SubprocessError):
         with connect() as conn:
             row = conn.execute(

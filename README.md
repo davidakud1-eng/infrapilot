@@ -414,3 +414,24 @@ available in `java-check-results`. The workflow uses the repository's
 
 This milestone produces evidence. Trusted import from GitHub Actions and
 deployment through the dashboard are separate milestones.
+
+### Verify and import the GitHub Actions build report
+
+For the first successful application build, set:
+
+```sh
+export INFRAPILOT_GITHUB_REPOSITORY=davidakud1-eng/infrapilot
+export INFRAPILOT_GITHUB_WORKFLOW_SHA=019e736c85fd60a965833187b6e548a74112223b
+infrapilot fetch-github-actions-build INFRA_RUN_ID 48352761545 --archive infrapilot-build-report.zip
+```
+
+Use a planned InfraPilot run for the same app commit and the original artifact
+ZIP downloaded from GitHub. Without `--archive`, an authenticated `gh` CLI can
+download the archive. Verification uses GitHub's public metadata and checks
+the workflow revision, successful run, artifact checksum, build attempt and
+image repository. The recorded evidence must also match the InfraPilot
+request's source commit. Set the workflow SHA to a revision you reviewed
+when importing evidence from a newer workflow run.
+
+Import records a decision and provenance. GitHub Actions deployments
+from the dashboard are a separate milestone.

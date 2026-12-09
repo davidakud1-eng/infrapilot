@@ -84,7 +84,25 @@ def main():
     github_report.add_argument("--image", required=True)
     github_report.add_argument("--scanned-image", required=True)
     github_report.add_argument("--check", action="append", default=[])
+    github_fetch = commands.add_parser("fetch-github-actions-build")
+    github_fetch.add_argument("run_id", type=UUID)
+    github_fetch.add_argument("github_run_id", type=int)
+    github_fetch.add_argument("--archive", type=Path)
     args = parser.parse_args()
+
+    if args.command == "fetch-github-actions-build":
+        from infrapilot.evidence import record_evidence
+        from infrapilot.github_actions import fetch_report
+
+        try:
+            report, provenance = fetch_report(args.github_run_id, args.archive)
+            evidence = record_evidence(args.run_id, report, provenance)
+        except (ValueError, OSError) as error:
+            parser.exit(2, f"Could not import GitHub Actions evidence: {error}\n")
+        print(json.dumps(evidence["decision"], indent=2))
+        if not evidence["decision"]["eligible"]:
+            parser.exit(1)
+        return
 
     if args.command == "worker-jenkins-kind":
         from infrapilot.automation import tick_preview, validate_configuration

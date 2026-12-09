@@ -273,3 +273,13 @@ Jenkins. The GitHub run ID and attempt identify the build. The report carries
 the local GitHub Actions policy, which is distinct from the Jenkins and
 EKS policies. Import that verifies a GitHub run against GitHub itself will
 come next.
+
+## 27. Verify the GitHub build artifact before importing it
+
+`fetch-github-actions-build` reads the public GitHub run metadata and checks
+the approved repository, workflow path and exact workflow revision. It
+selects the single report artifact and compares the ZIP bytes to GitHub's
+SHA-256. The report must name the selected run and attempt and use the
+approved image repository. The existing evidence service matches its app
+commit to the planned InfraPilot request and records the decision and
+provenance. Passing local evidence is still scoped to its provider policy.

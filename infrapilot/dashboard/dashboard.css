@@ -63,3 +63,9 @@ select { width: 100%; font: inherit; color: inherit; background: #fff; border: 1
 @media (max-width: 420px) {
   .create-fields { grid-template-columns: 1fr; }
 }
+.preview-link {
+  display: inline-block;
+  margin-top: .8rem;
+  color: var(--blue);
+  font-weight: 650;
+}

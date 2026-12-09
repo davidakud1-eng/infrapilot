@@ -242,3 +242,13 @@ through the form, then returns the ID from the selected run's URL. The
 acceptance runner uses that ID to test worker restart, health, exact image
 and scoped expiry cleanup. It also opens that same run in the browser at
 ready and after cleanup to verify those results are visible to the user.
+
+## 24. Open the running sample app
+
+The dashboard offers a link for ready, unexpired local runs. The API checks
+expiry and cleanup state again when the link is opened. It checks the
+recorded cluster or namespace identity, then reads the exact run's Service
+homepage through kubectl. It returns the response as plain text so sample
+content cannot execute scripts on the dashboard origin. The live test
+opens the Java homepage in Chromium and checks that the old URL returns
+HTTP 410 after cleanup.

@@ -4,12 +4,13 @@ from urllib.parse import urlsplit
 from uuid import UUID, uuid4
 
 from fastapi import FastAPI, Header, HTTPException, Query, Request, Response
-from fastapi.responses import FileResponse
+from fastapi.responses import FileResponse, PlainTextResponse
 from fastapi.staticfiles import StaticFiles
 from psycopg.types.json import Jsonb
 from pydantic import BaseModel, ConfigDict, Field
 
 from infrapilot.db import connect
+from infrapilot.preview_access import NO_CACHE, read_preview
 
 app = FastAPI(title="InfraPilot")
 DASHBOARD = Path(__file__).parent / "dashboard"
@@ -94,6 +95,16 @@ def list_runs(limit: Annotated[int, Query(ge=1, le=100)] = 30):
             """,
             (limit,),
         ).fetchall()
+
+
+@app.get("/runs/{run_id}/preview", response_class=PlainTextResponse)
+def open_preview(run_id: UUID, request: Request):
+    if request.url.hostname not in {"127.0.0.1", "localhost", "::1"}:
+        raise HTTPException(403, "Open InfraPilot from a local browser address.", headers=NO_CACHE)
+    return PlainTextResponse(
+        read_preview(run_id),
+        headers={**NO_CACHE, "X-Content-Type-Options": "nosniff"},
+    )
 
 
 @app.get("/runs/{run_id}")

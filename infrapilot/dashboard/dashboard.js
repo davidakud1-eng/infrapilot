@@ -117,6 +117,15 @@ function renderDetails(run) {
     ["Expires", deployment?.expires_at ? time(deployment.expires_at) : null],
     ["Cleanup", deployment?.cleanup_status], ["Cleanup error", deployment?.cleanup_error],
   ], badge(deployment?.status ?? "No deployment", deployment?.status === "ready" ? "good" : deployment?.status === "failed" ? "bad" : ""));
+  if (deployment?.status === "ready" && deployment.cleanup_status === "pending"
+      && ["local", "kind-ci"].includes(target?.profile ?? "local")
+      && Date.parse(deployment.expires_at) > Date.now()) {
+    const link = node("a", "Open preview", "preview-link");
+    link.href = `/runs/${encodeURIComponent(run.id)}/preview`;
+    link.target = "_blank";
+    link.rel = "noopener";
+    content.lastElementChild.append(link);
+  }
 }
 
 async function get(path) {

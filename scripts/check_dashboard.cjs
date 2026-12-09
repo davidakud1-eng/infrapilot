@@ -25,6 +25,16 @@ async function verify(page, run, image, state) {
   if (state === "cleaned") {
     await detail.getByText("cleaned", { exact: true }).waitFor();
     await page.locator("#runs [aria-current=true]").getByText("Cleaned up", { exact: true }).waitFor();
+    assert.equal(await page.getByRole("link", { name: "Open preview" }).count(), 0);
+    const oldLink = new URL(`/runs/${run}/preview`, page.url());
+    const response = await page.request.get(oldLink.href);
+    assert.equal(response.status(), 410);
+  } else {
+    const popup = page.waitForEvent("popup");
+    await page.getByRole("link", { name: "Open preview" }).click();
+    const preview = await popup;
+    await preview.getByText("DP DevSecOps Platform", { exact: true }).waitFor();
+    await preview.close();
   }
 }
 

@@ -1,6 +1,7 @@
-"""Deploy an eligible, Jenkins-sourced Java build to an approved namespace."""
+"""Deploy an eligible Java build to an approved namespace."""
 
 import json
+import re
 import subprocess
 from pathlib import Path
 from urllib.parse import urlsplit
@@ -15,38 +16,57 @@ from infrapilot.preview import command, lock_run, namespace_uid, record_result
 CHART = Path(__file__).parent / "eks_chart"
 
 
-def accepted_build(evidence, image_repository, kind_ci=False):
-    if not evidence or evidence.get("provenance", {}).get("source") != "jenkins-api":
-        raise ValueError("EKS deployment requires evidence fetched from Jenkins.")
+def accepted_build(evidence, image_repository, kind_ci=False, *, provider="jenkins"):
+    if not evidence or evidence.get("provenance", {}).get("source") != f"{provider}-api":
+        raise ValueError(f"Deployment requires verified {provider} evidence.")
     report = BuildReport.model_validate(evidence["report"])
-    if report.policy != ("local-jenkins" if kind_ci else None):
+    if report.policy != (f"local-{provider}" if kind_ci else None):
         raise ValueError("Build report policy does not match this deployment target.")
-    if report.provider != "jenkins" or not evaluate(report)["eligible"]:
-        raise ValueError("EKS deployment requires passing build evidence.")
+    if report.provider != provider or not evaluate(report)["eligible"]:
+        raise ValueError("Deployment requires passing build evidence from the selected provider.")
     if report.image.split("@", 1)[0] != image_repository:
         raise ValueError("The build image is outside the approved image repository.")
     return report
 
 
-def deploy_eks(run_id, context, namespace, image_repository, *, kind_ci=False):
+def deploy_eks(
+    run_id, context, namespace, image_repository, *,
+    kind_ci=False, provider="jenkins", image_pull_secret=None,
+):
     validate_target(context, namespace)
     if kind_ci != context.startswith("kind-"):
         raise ValueError("Use a kind context for local CI or an approved EKS context for cloud deployment.")
+    if provider != "jenkins" and (provider != "github-actions" or not kind_ci):
+        raise ValueError("GitHub Actions deployment requires a kind target.")
+    if image_pull_secret is not None:
+        if provider != "github-actions":
+            raise ValueError("A registry pull secret can only be selected for this GitHub Actions workflow.")
+        if not re.fullmatch(r"[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?", image_pull_secret):
+            raise ValueError("Provide a registry pull secret name of at most 63 characters.")
     release = f"preview-{run_id.hex}"
     with connect() as conn:
         lock_run(conn, run_id)
         row = conn.execute(
             "SELECT evidence FROM ci_evidence WHERE run_id = %s", (run_id,)
         ).fetchone()
-        report = accepted_build(row["evidence"] if row else None, image_repository, kind_ci)
+        report = accepted_build(
+            row["evidence"] if row else None, image_repository, kind_ci, provider=provider,
+        )
         if kind_ci:
-            server = command(
-                "kubectl", "--context", context, "config", "view", "--minify",
-                "-o", "jsonpath={.clusters[0].cluster.server}", timeout=10,
+            validate_local_api(context)
+        helm_values = (
+            "--set-string", f"image={report.image}",
+            "--set-string", f"ownerRun={run_id}",
+        )
+        if image_pull_secret:
+            secret_type = command(
+                "kubectl", "--context", context, "--namespace", namespace,
+                "--request-timeout=10s", "get", "secret", image_pull_secret,
+                "-o", "jsonpath={.type}", timeout=15,
             )
-            endpoint = urlsplit(server.strip())
-            if endpoint.scheme != "https" or endpoint.hostname not in {"127.0.0.1", "::1", "localhost"}:
-                raise ValueError("Local CI requires a loopback kind Kubernetes API endpoint.")
+            if secret_type.strip() != "kubernetes.io/dockerconfigjson":
+                raise ValueError("The pull secret must be a kubernetes.io/dockerconfigjson Secret.")
+            helm_values += ("--set-string", f"imagePullSecret={image_pull_secret}")
         target = {
             "profile": "kind-ci" if kind_ci else "eks-java", "context": context, "namespace": namespace,
             "release": release, "image": report.image,
@@ -70,8 +90,7 @@ def deploy_eks(run_id, context, namespace, image_repository, *, kind_ci=False):
                 "helm", "install", release, str(CHART),
                 "--kube-context", context, "--namespace", namespace,
                 "--wait", "--timeout", "120s",
-                "--set-string", f"image={report.image}",
-                "--set-string", f"ownerRun={run_id}",
+                *helm_values,
             )
             for step, check in VERIFICATION:
                 check(target)
@@ -83,10 +102,22 @@ def deploy_eks(run_id, context, namespace, image_repository, *, kind_ci=False):
     return target
 
 
+def validate_local_api(context):
+    server = command(
+        "kubectl", "--context", context, "config", "view", "--minify",
+        "-o", "jsonpath={.clusters[0].cluster.server}", timeout=10,
+    )
+    endpoint = urlsplit(server.strip())
+    if endpoint.scheme != "https" or endpoint.hostname not in {"127.0.0.1", "::1", "localhost"}:
+        raise ValueError("Local CI requires a loopback kind Kubernetes API endpoint.")
+
+
 def recover_eks(run_id, context, namespace, *, kind_ci=False):
     validate_target(context, namespace)
     if kind_ci != context.startswith("kind-"):
         raise ValueError("Use the recorded Kubernetes context for this command.")
+    if kind_ci:
+        validate_local_api(context)
 
     with connect() as conn:
         lock_run(conn, run_id)

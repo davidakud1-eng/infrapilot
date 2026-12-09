@@ -412,9 +412,6 @@ for the local GitHub Actions evidence policy. Coverage and scan output are
 available in `java-check-results`. The workflow uses the repository's
 `GITHUB_TOKEN` for package publishing.
 
-This milestone produces evidence. Trusted import from GitHub Actions and
-deployment through the dashboard are separate milestones.
-
 ### Verify and import the GitHub Actions build report
 
 For the first successful application build, set:
@@ -433,5 +430,32 @@ image repository. The recorded evidence must also match the InfraPilot
 request's source commit. Set the workflow SHA to a revision you reviewed
 when importing evidence from a newer workflow run.
 
-Import records a decision and provenance. GitHub Actions deployments
-from the dashboard are a separate milestone.
+### Deploy a verified GitHub Actions image to kind
+
+After importing evidence, use an existing namespace on a loopback kind
+cluster. Set the approved image repository to the GHCR package expected
+by the importer.
+
+```sh
+infrapilot deploy-kind-github-actions INFRA_RUN_ID --context kind-infrapilot --namespace infrapilot-preview --image-repository ghcr.io/davidakud1-eng/infrapilot-java-preview
+infrapilot worker --cleanup-context kind-infrapilot --kind-ci-cleanup-namespace infrapilot-preview
+```
+
+For a private package, add `--image-pull-secret SECRET_NAME` to deploy.
+It must point to an existing `kubernetes.io/dockerconfigjson` Secret in the
+preview namespace with read access to the package. The chart references the
+secret by name. Cleanup removes the Helm release and leaves the secret
+in place.
+
+Deployment checks the rollout, immutable image and Java health endpoint.
+Use the dashboard to open the preview or end it early. Keep the worker
+running to remove ended and expired releases. If interrupted after Helm
+creates the release, run `infrapilot recover-kind-ci INFRA_RUN_ID --context
+kind-infrapilot --namespace infrapilot-preview` to verify that same release.
+
+To test this on a disposable runner, open **GitHub Actions to kind
+acceptance** and enter the successful app-build run ID, its InfraPilot
+workflow SHA and the Java commit it built. The artifact must still exist.
+The job uses the repository's `GITHUB_TOKEN` with Actions and package read
+access. If GHCR denies the image pull, check that the package grants this
+repository Actions access.

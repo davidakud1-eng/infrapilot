@@ -34,6 +34,8 @@ teardown() {
         done
         if $cluster_created; then
             kubectl --context "kind-$cluster" -n infrapilot-preview get all >&2
+            kubectl --context "kind-$cluster" -n infrapilot-preview get events \
+                --field-selector type=Warning --sort-by=.lastTimestamp >&2
         fi
     fi
     if [[ -n "$jenkins_pid" ]]; then kill "$jenkins_pid"; wait "$jenkins_pid"; fi
@@ -72,6 +74,8 @@ if [[ ${1:-} == --jenkins ]]; then
     registry="infrapilot-registry-$token"
     source scripts/start-acceptance-jenkins.sh
     python scripts/check_jenkins_kind.py
+elif [[ ${1:-} == --github-actions ]]; then
+    python scripts/check_github_kind.py
 else
     python scripts/check_preview.py
 fi

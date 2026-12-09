@@ -15,7 +15,9 @@ def main():
     worker = commands.add_parser("worker")
     worker.add_argument("--once", action="store_true")
     worker.add_argument("--cleanup-context")
-    worker.add_argument("--eks-cleanup-namespace", help="Enable expiry cleanup for this EKS namespace.")
+    cleanup_target = worker.add_mutually_exclusive_group()
+    cleanup_target.add_argument("--eks-cleanup-namespace", help="Enable expiry cleanup for this EKS namespace.")
+    cleanup_target.add_argument("--kind-ci-cleanup-namespace", help="Enable expiry cleanup for CI previews in this kind namespace.")
     worker.add_argument(
         "--demo-gate", choices=("pass", "fail", "unavailable"), default="unavailable",
         help="Simulated local release check result for newly planned runs.",
@@ -56,21 +58,25 @@ def main():
     eks.add_argument("--context", required=True)
     eks.add_argument("--namespace", required=True)
     eks.add_argument("--image-repository", required=True)
-    eks_recovery = commands.add_parser("recover-eks")
-    eks_recovery.add_argument("run_id", type=UUID)
-    eks_recovery.add_argument("--context", required=True)
-    eks_recovery.add_argument("--namespace", required=True)
+    for name in ("recover-eks", "recover-kind-ci"):
+        recover_java = commands.add_parser(name)
+        recover_java.add_argument("run_id", type=UUID)
+        recover_java.add_argument("--context", required=True)
+        recover_java.add_argument("--namespace", required=True)
     start = commands.add_parser("start-jenkins-build")
     start.add_argument("run_id", type=UUID)
     sync = commands.add_parser("sync-jenkins-build")
     sync.add_argument("run_id", type=UUID)
     advance = commands.add_parser("advance-jenkins")
     advance.add_argument("run_id", type=UUID)
-    kind_ci = commands.add_parser("deploy-kind-ci")
-    kind_ci.add_argument("run_id", type=UUID)
-    kind_ci.add_argument("--context", required=True)
-    kind_ci.add_argument("--namespace", required=True)
-    kind_ci.add_argument("--image-repository", required=True)
+    for name in ("deploy-kind-ci", "deploy-kind-github-actions"):
+        deploy_kind = commands.add_parser(name)
+        deploy_kind.add_argument("run_id", type=UUID)
+        deploy_kind.add_argument("--context", required=True)
+        deploy_kind.add_argument("--namespace", required=True)
+        deploy_kind.add_argument("--image-repository", required=True)
+        if name == "deploy-kind-github-actions":
+            deploy_kind.add_argument("--image-pull-secret", help="Existing registry pull secret in the target namespace.")
     preview_worker = commands.add_parser("worker-jenkins-kind")
     preview_worker.add_argument("--context", required=True)
     preview_worker.add_argument("--namespace", required=True)
@@ -150,23 +156,28 @@ def main():
         print(json.dumps(receipt, indent=2))
         return
 
-    if args.command == "recover-eks":
+    if args.command in {"recover-eks", "recover-kind-ci"}:
         from infrapilot.eks import recover_eks
 
         try:
-            target = recover_eks(args.run_id, args.context, args.namespace)
-        except ValueError as error:
-            parser.exit(1, f"EKS recovery failed: {error}\n")
+            target = recover_eks(
+                args.run_id, args.context, args.namespace, kind_ci=args.command == "recover-kind-ci",
+            )
+        except (ValueError, OSError, subprocess.SubprocessError) as error:
+            parser.exit(1, f"Deployment recovery failed: {error}\n")
         print(json.dumps(target, indent=2))
         return
 
-    if args.command in {"deploy-eks", "deploy-kind-ci"}:
+    if args.command in {"deploy-eks", "deploy-kind-ci", "deploy-kind-github-actions"}:
         from infrapilot.eks import deploy_eks
 
+        github = args.command == "deploy-kind-github-actions"
         try:
             target = deploy_eks(
                 args.run_id, args.context, args.namespace, args.image_repository,
-                kind_ci=args.command == "deploy-kind-ci",
+                kind_ci=args.command != "deploy-eks",
+                provider="github-actions" if github else "jenkins",
+                image_pull_secret=getattr(args, "image_pull_secret", None),
             )
         except (ValueError, OSError, subprocess.SubprocessError) as error:
             parser.exit(1, f"Deployment failed: {error}\n")
@@ -251,13 +262,19 @@ def main():
     if args.command == "worker":
         from infrapilot.worker import run_forever, tick
 
-        if args.eks_cleanup_namespace is not None:
+        cleanup_namespace = (
+            args.kind_ci_cleanup_namespace
+            if args.kind_ci_cleanup_namespace is not None else args.eks_cleanup_namespace
+        )
+        if cleanup_namespace is not None:
             from infrapilot.preflight import validate_target
 
-            if not args.cleanup_context or args.cleanup_context.startswith("kind-"):
-                parser.error("EKS cleanup requires an explicit EKS --cleanup-context.")
+            kind_cleanup = args.kind_ci_cleanup_namespace is not None
+            if not args.cleanup_context or args.cleanup_context.startswith("kind-") != kind_cleanup:
+                cluster = "kind" if kind_cleanup else "EKS"
+                parser.error(f"Provide an explicit {cluster} --cleanup-context.")
             try:
-                validate_target(args.cleanup_context, args.eks_cleanup_namespace)
+                validate_target(args.cleanup_context, cleanup_namespace)
             except ValueError as error:
                 parser.error(str(error))
         elif args.cleanup_context is not None:
@@ -268,9 +285,9 @@ def main():
             except ValueError as error:
                 parser.error(str(error))
         if args.once:
-            tick(args.cleanup_context, args.demo_gate, args.eks_cleanup_namespace)
+            tick(args.cleanup_context, args.demo_gate, cleanup_namespace)
         else:
-            run_forever(args.cleanup_context, args.demo_gate, args.eks_cleanup_namespace)
+            run_forever(args.cleanup_context, args.demo_gate, cleanup_namespace)
         return
 
     if args.command in {"deploy-local", "recover-local"}:

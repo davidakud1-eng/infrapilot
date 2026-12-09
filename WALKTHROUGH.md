@@ -283,3 +283,27 @@ SHA-256. The report must name the selected run and attempt and use the
 approved image repository. The existing evidence service matches its app
 commit to the planned InfraPilot request and records the decision and
 provenance. Passing local evidence is still scoped to its provider policy.
+
+## 28. Deploy a GitHub Actions build to kind
+
+`deploy-kind-github-actions` takes an InfraPilot run ID, explicit kind
+context, namespace and approved image repository. It checks the recorded
+GitHub Actions provenance, evaluates the local GitHub Actions policy and
+checks the exact image repository before it records a deployment attempt.
+
+The same Helm chart used by the Jenkins path installs the image by digest.
+For private GHCR packages, a pre-created pull secret lets Kubernetes
+authenticate to the registry. InfraPilot passes Helm the name of the
+secret. The chart does not put registry credentials into the application
+container.
+
+InfraPilot verifies the rollout, the image in the Deployment template
+and the Java health endpoint before marking the preview ready. The dashboard
+shows the GitHub Actions build ID and evidence and lets the user open or end
+the preview. A cleanup worker checks the release and namespace identity,
+uninstalls the owned release and verifies its resources are gone.
+
+The GitHub Actions acceptance job provisions disposable PostgreSQL and kind
+services, imports the report from GitHub, opens the Java app in Chromium,
+ends the preview and checks that the URL returns HTTP 410. It also verifies
+that a neighboring preview still responds and the registry secret remains.

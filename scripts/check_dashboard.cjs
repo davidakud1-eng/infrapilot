@@ -1,4 +1,4 @@
-/* The Jenkins acceptance test drives this browser against the disposable API. */
+/* The kind acceptance tests drive this browser against the disposable API. */
 const assert = require("node:assert/strict");
 const { chromium } = require("playwright");
 

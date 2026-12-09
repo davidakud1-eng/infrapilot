@@ -100,13 +100,18 @@ function renderDetails(run) {
   if (run.automation) {
     section("Workflow", [["Detail", run.automation.detail]], badge(automationLabels[run.automation.stage] ?? run.automation.stage));
   }
-  section("Jenkins", [
-    ["Queue state", build?.queue_state], ["Build number", build?.build_number ?? report?.build_id],
-    ["Result", build?.build_result], ["Detail", build?.detail],
-    ["Build URL", evidence?.provenance?.build_url],
-  ], badge(build?.status ?? (report?.provider === "jenkins" ? "Evidence recorded" : "No submission")));
+  if (report?.provider !== "github-actions" || build) {
+    section("Jenkins", [
+      ["Queue state", build?.queue_state], ["Build number", build?.build_number ?? report?.build_id],
+      ["Result", build?.build_result], ["Detail", build?.detail],
+      ["Build URL", report?.provider === "jenkins" ? evidence?.provenance?.build_url : null],
+    ], badge(build?.status ?? (report?.provider === "jenkins" ? "Evidence recorded" : "No submission")));
+  }
   section("Release evidence", [
-    ["Demo gate", run.plan?.release_gate?.outcome],
+    ["Demo gate", report ? null : run.plan?.release_gate?.outcome],
+    ["Provider", report?.provider === "github-actions" ? "GitHub Actions" : null],
+    ["Build ID", report?.provider === "github-actions" ? report.build_id : null],
+    ["Build URL", report?.provider === "github-actions" ? evidence?.provenance?.build_url : null],
     ["Policy", report ? report.policy ?? "Default" : null],
     ["Image", report?.image],
     ...Object.entries(report?.checks ?? {}).map(([key, value]) => [key, value.outcome]),

@@ -1,0 +1,62 @@
+name: GitHub Actions to kind acceptance
+
+on:
+  workflow_dispatch:
+    inputs:
+      build_run_id:
+        description: Successful GitHub Actions application build run ID
+        required: true
+        type: string
+      workflow_sha:
+        description: Reviewed InfraPilot commit used by that build run
+        required: true
+        type: string
+      app_commit:
+        description: Full commit SHA from davidakud1-eng/dp-mywebapp used by the build
+        required: true
+        type: string
+
+permissions:
+  actions: read
+  contents: read
+  packages: read
+
+jobs:
+  github-kind:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    steps:
+      - name: Check out InfraPilot
+        uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683 # v4.2.2
+        with:
+          persist-credentials: false
+
+      - name: Set up InfraPilot and Chromium
+        shell: bash
+        run: |
+          python3 -m venv "$RUNNER_TEMP/infrapilot-venv"
+          "$RUNNER_TEMP/infrapilot-venv/bin/python" -m pip install .
+          echo "$RUNNER_TEMP/infrapilot-venv/bin" >> "$GITHUB_PATH"
+          prefix="$RUNNER_TEMP/infrapilot-browser"
+          npm install --prefix "$prefix" --no-save playwright@1.58.2
+          "$prefix/node_modules/.bin/playwright" install --with-deps chromium
+          echo "NODE_PATH=$prefix/node_modules" >> "$GITHUB_ENV"
+
+      - name: Verify, deploy, open and end a preview
+        shell: bash
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          INFRAPILOT_GITHUB_REPOSITORY: ${{ github.repository }}
+          INFRAPILOT_GITHUB_WORKFLOW_SHA: ${{ inputs.workflow_sha }}
+          INFRAPILOT_ACCEPTANCE_GITHUB_RUN: ${{ inputs.build_run_id }}
+          INFRAPILOT_ACCEPTANCE_COMMIT: ${{ inputs.app_commit }}
+        run: bash scripts/accept-kind.sh --github-actions 2>&1 | tee acceptance.log
+
+      - name: Upload acceptance log
+        if: always()
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
+        with:
+          name: github-kind-acceptance
+          path: acceptance.log
+          if-no-files-found: ignore
+          retention-days: 7

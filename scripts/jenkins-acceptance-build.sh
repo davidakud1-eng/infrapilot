@@ -5,7 +5,23 @@ git init source
 git -C source fetch --depth=1 https://github.com/davidakud1-eng/dp-mywebapp.git "$GIT_COMMIT"
 git -C source checkout --detach FETCH_HEAD
 test "$(git -C source rev-parse HEAD)" = "$GIT_COMMIT"
-mvn -B -f source/pom.xml verify
+verify_java() {
+    local attempt log
+    log=$(mktemp)
+    for attempt in 1 2 3; do
+        if mvn -B --no-transfer-progress -f source/pom.xml verify 2>&1 | tee "$log"; then
+            rm -f "$log"
+            return 0
+        fi
+        if (( attempt == 3 )) || ! grep -Eq '\[ERROR\].*repo\.maven\.apache\.org.*HTTP Status: 429' "$log"; then
+            rm -f "$log"
+            return 1
+        fi
+        printf 'Maven Central rate-limited the build. Retrying in %s seconds.\n' "$((attempt * 20))"
+        sleep "$((attempt * 20))"
+    done
+}
+verify_java
 test -s source/target/site/jacoco/jacoco.xml
 
 tag="$INFRAPILOT_ACCEPTANCE_IMAGE:$BUILD_NUMBER"

@@ -60,6 +60,12 @@ jobs:
           "$prefix/node_modules/.bin/playwright" install --with-deps chromium
           echo "NODE_PATH=$prefix/node_modules" >> "$GITHUB_ENV"
 
+      - name: Cache Maven dependencies
+        uses: actions/cache@5a3ec84eff668545956fd18022155c47e93e2684 # v4.2.3
+        with:
+          path: ~/.m2/repository
+          key: maven-jenkins-kind-${{ runner.os }}-${{ runner.arch }}-${{ inputs.app_commit }}
+
       - name: Run the live acceptance check
         env:
           INFRAPILOT_ACCEPTANCE_COMMIT: ${{ inputs.app_commit }}

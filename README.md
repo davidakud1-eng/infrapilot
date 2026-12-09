@@ -324,3 +324,12 @@ saved run and worker as CLI submission. A Jenkins-to-kind preview needs
 the configured Jenkins-to-kind worker running. The local demo option uses
 the original local worker. Browser submissions are limited to the local,
 same-origin dashboard.
+
+### Browser-to-deployment acceptance
+
+The manual **Jenkins to kind acceptance** workflow installs Playwright and
+submits through **Create preview** in Chromium. It captures the run ID from
+the dashboard URL, verifies the Jenkins queue receipt survives the worker
+restart, and checks the dashboard displays the approved image and both
+the ready and cleaned states. The local CLI acceptance workflow continues
+to cover the separate demo path.

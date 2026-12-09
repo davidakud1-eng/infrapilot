@@ -1,0 +1,55 @@
+/* The Jenkins acceptance test drives this browser against the disposable API. */
+const assert = require("node:assert/strict");
+const { chromium } = require("playwright");
+
+async function submit(page) {
+  await page.getByText("Create preview", { exact: true }).click();
+  await page.getByLabel("Repository (owner/name)").fill(process.env.INFRAPILOT_JENKINS_REPOSITORY);
+  await page.getByLabel("Full commit SHA").fill(process.env.INFRAPILOT_ACCEPTANCE_COMMIT);
+  await page.getByLabel("Workflow").selectOption("jenkins-kind");
+  await page.getByRole("button", { name: "Queue preview" }).click();
+  await page.getByText("Preview queued.", { exact: true }).waitFor();
+  const run = new URL(page.url()).searchParams.get("run");
+  assert.match(run ?? "", /^[a-f0-9]{8}(?:-[a-f0-9]{4}){3}-[a-f0-9]{12}$/);
+  await page.locator("#content").getByText(run, { exact: true }).waitFor();
+  console.log(run);
+}
+
+async function verify(page, run, image, state) {
+  await page.locator("#content").getByText(run, { exact: true }).waitFor();
+  const detail = page.getByRole("heading", { name: "Deployment and cleanup" }).locator("..");
+  await detail.getByText("ready", { exact: true }).waitFor();
+  await detail.getByText(image, { exact: true }).waitFor();
+  const evidence = page.getByRole("heading", { name: "Release evidence" }).locator("..");
+  await evidence.getByText("Eligible", { exact: true }).waitFor();
+  if (state === "cleaned") {
+    await detail.getByText("cleaned", { exact: true }).waitFor();
+    await page.locator("#runs [aria-current=true]").getByText("Cleaned up", { exact: true }).waitFor();
+  }
+}
+
+async function main() {
+  const [action, run, image] = process.argv.slice(2);
+  assert.ok(["submit", "ready", "cleaned"].includes(action));
+  const url = new URL("/dashboard", process.env.INFRAPILOT_API_URL);
+  if (run) url.searchParams.set("run", run);
+
+  const browser = await chromium.launch();
+  try {
+    const page = await browser.newPage();
+    page.setDefaultTimeout(15000);
+    await page.goto(url.href);
+    if (action === "submit") {
+      await submit(page);
+    } else {
+      await verify(page, run, image, action);
+    }
+  } finally {
+    await browser.close();
+  }
+}
+
+main().catch((error) => {
+  console.error(error);
+  process.exitCode = 1;
+});

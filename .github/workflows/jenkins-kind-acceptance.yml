@@ -52,6 +52,14 @@ jobs:
           tar -xzf "$RUNNER_TEMP/$archive" -C "$RUNNER_TEMP/infrapilot-bin" trivy
           echo "$RUNNER_TEMP/infrapilot-bin" >> "$GITHUB_PATH"
 
+      - name: Install the acceptance browser
+        shell: bash
+        run: |
+          prefix="$RUNNER_TEMP/infrapilot-browser"
+          npm install --prefix "$prefix" --no-save playwright@1.58.2
+          "$prefix/node_modules/.bin/playwright" install --with-deps chromium
+          echo "NODE_PATH=$prefix/node_modules" >> "$GITHUB_ENV"
+
       - name: Run the live acceptance check
         env:
           INFRAPILOT_ACCEPTANCE_COMMIT: ${{ inputs.app_commit }}

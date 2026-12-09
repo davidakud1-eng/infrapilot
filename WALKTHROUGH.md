@@ -233,3 +233,12 @@ response, retrying unchanged fields reuses its request key while the page
 stays open. This lets the API return the existing run if the first call
 already saved it. Once the browser receives the run ID, it opens that
 run and continues showing the worker's saved progress.
+
+## 23. Verify the browser path with real Jenkins and kind
+
+The Jenkins acceptance workflow starts the same local API and PostgreSQL as
+before. Playwright opens the dashboard and submits the pinned Java commit
+through the form, then returns the ID from the selected run's URL. The
+acceptance runner uses that ID to test worker restart, health, exact image
+and scoped expiry cleanup. It also opens that same run in the browser at
+ready and after cleanup to verify those results are visible to the user.

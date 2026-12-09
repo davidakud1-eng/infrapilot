@@ -5,6 +5,7 @@ import os
 import subprocess
 import sys
 import time
+from pathlib import Path
 
 from check_preview import CONTEXT, api_ready, cli, deployment, plan, require, wait_for
 from infrapilot.db import connect, initialize
@@ -22,11 +23,8 @@ def main():
     wait_for(api_ready, (URLError, TimeoutError))
     neighbor = plan("jenkins-neighbor", "pass")
     cli("deploy-local", neighbor, "--context", CONTEXT)
-    commit = os.environ["INFRAPILOT_ACCEPTANCE_COMMIT"]
-    repo = os.environ["INFRAPILOT_JENKINS_REPOSITORY"]
-    run = json.loads(cli(
-        "submit", repo, commit, "--profile", "jenkins-kind", "--key", "jenkins-java"
-    ).stdout)["id"]
+    run = browser("submit").strip()
+    print(f"Preview submitted in browser: {run}", flush=True)
     worker = (
         "worker-jenkins-kind", "--context", CONTEXT, "--namespace", NAMESPACE,
         "--image-repository", os.environ["INFRAPILOT_ACCEPTANCE_IMAGE"],
@@ -43,6 +41,8 @@ def main():
         require(status["jenkins_submission"]["queue_url"] == receipt, "Queue receipt changed after restart")
         require(status["deployment"]["target"]["image"] == status["build_evidence"]["report"]["image"],
                 "The deployed image and Jenkins evidence differ")
+        image = status["deployment"]["target"]["image"]
+        browser("ready", run, image)
         with connect() as conn:
             conn.execute("UPDATE preview_deployments SET expires_at = now() WHERE run_id = %s", (UUID(run),))
         deadline = time.monotonic() + 30
@@ -50,11 +50,21 @@ def main():
             require(process.poll() is None and time.monotonic() < deadline,
                     "Worker did not verify expiry cleanup")
             time.sleep(2)
+        browser("cleaned", run, image)
     finally:
         process.terminate()
         process.wait(timeout=10)
     check_endpoint(CONTEXT, deployment(neighbor)["target"]["release"])
-    print("PASS: real Jenkins build, digest deployment, Java health and scoped cleanup", flush=True)
+    print("PASS: browser submit, real Jenkins build, digest deployment, Java health and scoped cleanup", flush=True)
+
+
+def browser(*args):
+    script = Path(__file__).with_name("check_dashboard.cjs")
+    result = subprocess.run(
+        ["node", str(script), *args], capture_output=True, text=True, timeout=60,
+    )
+    require(result.returncode == 0, f"Dashboard check failed ({args[0]}): {result.stderr}")
+    return result.stdout
 
 
 def wait_for_stage(run, process):

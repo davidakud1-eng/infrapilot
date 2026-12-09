@@ -69,3 +69,11 @@ select { width: 100%; font: inherit; color: inherit; background: #fff; border: 1
   color: var(--blue);
   font-weight: 650;
 }
+.preview-actions {
+  display: flex;
+  align-items: center;
+  gap: .8rem;
+  margin-top: .8rem;
+}
+.preview-actions .preview-link { margin-top: 0; }
+.end-preview { color: #8c2828; }

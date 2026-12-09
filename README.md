@@ -342,3 +342,11 @@ local API and returns its homepage as plain text. This works for the bundled
 demo and the Java sample. Keep InfraPilot and the kind cluster running while
 using the link. Once the preview expires or cleanup starts, the endpoint
 returns HTTP 410 and the dashboard stops showing the link.
+
+### End a local preview early
+
+Select a ready preview and choose **End preview**, then confirm. The API
+records the request and expires the link. The same cleanup worker removes
+the Helm release and verifies removal. It must be running for that kind
+context. The dashboard shows the request and cleanup result. Run
+`infrapilot init-db` after updating an existing database.

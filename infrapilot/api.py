@@ -33,6 +33,22 @@ class PreviewRequest(BaseModel):
     expires_in_hours: int = Field(default=8, ge=1, le=24)
 
 
+def validate_browser_origin(request: Request, *, required=False):
+    origin = request.headers.get("origin")
+    if origin is not None or required:
+        try:
+            browser_origin = urlsplit(origin or "")
+            allowed = (
+                browser_origin.scheme == request.url.scheme
+                and browser_origin.netloc == request.headers.get("host")
+                and browser_origin.hostname in {"localhost", "127.0.0.1", "::1"}
+            )
+        except ValueError:
+            allowed = False
+        if not allowed:
+            raise HTTPException(403, "Open InfraPilot from a local browser address.")
+
+
 @app.post("/runs", status_code=202)
 def submit(
     request: PreviewRequest,
@@ -40,19 +56,7 @@ def submit(
     http_request: Request,
     key: Annotated[str, Header(alias="Idempotency-Key", min_length=1, max_length=128)],
 ):
-    origin = http_request.headers.get("origin")
-    if origin is not None:
-        try:
-            browser_origin = urlsplit(origin)
-            allowed = (
-                browser_origin.scheme == http_request.url.scheme
-                and browser_origin.netloc == http_request.headers.get("host")
-                and browser_origin.hostname in {"localhost", "127.0.0.1", "::1"}
-            )
-        except ValueError:
-            allowed = False
-        if not allowed:
-            raise HTTPException(403, "Open InfraPilot from a local browser address.")
+    validate_browser_origin(http_request)
     payload = request.model_dump()
     with connect() as conn:
         row = conn.execute(
@@ -82,7 +86,7 @@ def list_runs(limit: Annotated[int, Query(ge=1, le=100)] = 30):
             SELECT runs.id, runs.request->>'repository' AS repository,
                    runs.request->>'commit' AS commit, runs.status, runs.created_at,
                    runs.automation->>'stage' AS automation_stage,
-                   deployment.status AS deployment_status, deployment.cleanup_status,
+                   deployment.status AS deployment_status, deployment.cleanup_status, deployment.end_requested_at,
                    deployment.result->>'recovery' AS recovery_status,
                    submission.status AS submission_status, submission.queue_state,
                    submission.build_result,
@@ -95,6 +99,33 @@ def list_runs(limit: Annotated[int, Query(ge=1, le=100)] = 30):
             """,
             (limit,),
         ).fetchall()
+
+
+@app.post("/runs/{run_id}/end", status_code=202)
+def end_preview(run_id: UUID, request: Request):
+    validate_browser_origin(request, required=True)
+    with connect() as conn:
+        row = conn.execute(
+            """
+            UPDATE preview_deployments
+            SET end_requested_at = now(), expires_at = now(), updated_at = now()
+            WHERE run_id = %s AND status = 'ready' AND cleanup_status = 'pending'
+              AND COALESCE(target->>'profile', 'local') IN ('local', 'kind-ci')
+              AND target->>'context' LIKE 'kind-%%'
+              AND end_requested_at IS NULL AND expires_at > now()
+            RETURNING end_requested_at
+            """,
+            (run_id,),
+        ).fetchone()
+        if row is None:
+            row = conn.execute(
+                "SELECT end_requested_at FROM preview_deployments WHERE run_id = %s", (run_id,)
+            ).fetchone()
+            if row is None:
+                raise HTTPException(404, "No deployment was found for this run.")
+            if row["end_requested_at"] is None:
+                raise HTTPException(409, "This run has no active local preview to end.")
+    return row
 
 
 @app.get("/runs/{run_id}/preview", response_class=PlainTextResponse)

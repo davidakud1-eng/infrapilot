@@ -8,10 +8,9 @@ import time
 from pathlib import Path
 
 from check_preview import CONTEXT, api_ready, cli, deployment, plan, require, wait_for
-from infrapilot.db import connect, initialize
+from infrapilot.db import initialize
 from urllib.error import URLError
 from infrapilot.preview import check_endpoint
-from uuid import UUID
 
 import psycopg
 
@@ -43,19 +42,20 @@ def main():
                 "The deployed image and Jenkins evidence differ")
         image = status["deployment"]["target"]["image"]
         browser("ready", run, image)
-        with connect() as conn:
-            conn.execute("UPDATE preview_deployments SET expires_at = now() WHERE run_id = %s", (UUID(run),))
+        browser("end", run, image)
+        require(deployment(run)["end_requested_at"], "Dashboard did not record the end request")
+        check_endpoint(CONTEXT, deployment(neighbor)["target"]["release"])
         deadline = time.monotonic() + 30
         while deployment(run)["cleanup_status"] != "cleaned":
             require(process.poll() is None and time.monotonic() < deadline,
-                    "Worker did not verify expiry cleanup")
+                    "Worker did not verify requested cleanup")
             time.sleep(2)
         browser("cleaned", run, image)
     finally:
         process.terminate()
         process.wait(timeout=10)
     check_endpoint(CONTEXT, deployment(neighbor)["target"]["release"])
-    print("PASS: browser submit, real Jenkins build, digest deployment, Java health and scoped cleanup", flush=True)
+    print("PASS: browser submit, real Jenkins build, digest deployment, Java health and scoped browser-requested cleanup", flush=True)
 
 
 def browser(*args):

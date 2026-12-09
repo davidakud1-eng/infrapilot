@@ -9,6 +9,7 @@ const input = document.querySelector("#run-id");
 let selected = new URLSearchParams(location.search).get("run");
 let refreshVersion = 0;
 let listSnapshot = "";
+const endingRuns = new Set();
 const automationLabels = {
   queued: "Build queued", waiting: "Waiting for Jenkins", building: "Building",
   blocked: "Release blocked", cancelled: "Build cancelled", build_failed: "Build failed",
@@ -35,6 +36,7 @@ function summary(run) {
   if (run.cleanup_status === "cleaned") return ["Cleaned up", "good"];
   if (run.cleanup_status === "failed") return ["Cleanup failed", "bad"];
   if (run.cleanup_status === "cleaning") return ["Cleaning up"];
+  if (run.end_requested_at) return ["Cleanup requested"];
   if (automationLabels[run.automation_stage]) {
     const stage = run.automation_stage;
     const tone = ["blocked", "cancelled", "build_failed", "needs_review", "deployment_failed"].includes(stage) ? "bad" : "";
@@ -115,7 +117,9 @@ function renderDetails(run) {
     ["Deployed image", target?.image],
     ...Object.entries(deployment?.result ?? {}),
     ["Expires", deployment?.expires_at ? time(deployment.expires_at) : null],
-    ["Cleanup", deployment?.cleanup_status], ["Cleanup error", deployment?.cleanup_error],
+    ["Cleanup", deployment?.end_requested_at && deployment.cleanup_status === "pending" ? "Cleanup requested" : deployment?.cleanup_status],
+    ["End requested", deployment?.end_requested_at ? time(deployment.end_requested_at) : null],
+    ["Cleanup error", deployment?.cleanup_error],
   ], badge(deployment?.status ?? "No deployment", deployment?.status === "ready" ? "good" : deployment?.status === "failed" ? "bad" : ""));
   if (deployment?.status === "ready" && deployment.cleanup_status === "pending"
       && ["local", "kind-ci"].includes(target?.profile ?? "local")
@@ -124,7 +128,33 @@ function renderDetails(run) {
     link.href = `/runs/${encodeURIComponent(run.id)}/preview`;
     link.target = "_blank";
     link.rel = "noopener";
-    content.lastElementChild.append(link);
+    const end = node("button", "End preview", "end-preview");
+    end.type = "button";
+    end.disabled = endingRuns.has(run.id);
+    end.addEventListener("click", () => endPreview(run, end));
+    const actions = node("div", undefined, "preview-actions");
+    actions.append(link, end);
+    content.lastElementChild.append(actions);
+  }
+}
+
+async function endPreview(run, button) {
+  if (endingRuns.has(run.id)) return;
+  if (!window.confirm(`End preview for ${run.request.repository}? The preview link will stop working.`)) return;
+  endingRuns.add(run.id);
+  button.disabled = true;
+  try {
+    const response = await fetch(`/runs/${encodeURIComponent(run.id)}/end`, { method: "POST" });
+    if (!response.ok) {
+      const result = await response.json().catch(() => ({}));
+      throw new Error(typeof result.detail === "string" ? result.detail : `Request failed (HTTP ${response.status}).`);
+    }
+    await refresh();
+  } catch (error) {
+    notice.textContent = error.message;
+  } finally {
+    endingRuns.delete(run.id);
+    if (button.isConnected) button.disabled = false;
   }
 }
 

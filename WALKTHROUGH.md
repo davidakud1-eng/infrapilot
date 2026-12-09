@@ -252,3 +252,13 @@ homepage through kubectl. It returns the response as plain text so sample
 content cannot execute scripts on the dashboard origin. The live test
 opens the Java homepage in Chromium and checks that the old URL returns
 HTTP 410 after cleanup.
+
+## 25. End a preview from the browser
+
+The dashboard asks for confirmation and sends a local request for that run.
+The API records its end time and moves expiry to the present in one
+database update. A repeat returns the original request time. The preview
+link stops working at that point. The worker picks up the expired release
+using the existing ownership checks. The browser acceptance test now
+requests cleanup through the form and verifies that the old link is gone
+and the neighboring preview still responds.

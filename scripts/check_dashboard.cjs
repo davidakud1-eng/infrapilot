@@ -40,7 +40,7 @@ async function verify(page, run, image, state) {
 
 async function main() {
   const [action, run, image] = process.argv.slice(2);
-  assert.ok(["submit", "ready", "cleaned"].includes(action));
+  assert.ok(["submit", "ready", "end", "cleaned"].includes(action));
   const url = new URL("/dashboard", process.env.INFRAPILOT_API_URL);
   if (run) url.searchParams.set("run", run);
 
@@ -51,6 +51,12 @@ async function main() {
     await page.goto(url.href);
     if (action === "submit") {
       await submit(page);
+    } else if (action === "end") {
+      await page.locator("#content").getByText(run, { exact: true }).waitFor();
+      page.once("dialog", dialog => dialog.accept());
+      const response = page.waitForResponse(r => r.url().endsWith(`/runs/${run}/end`) && r.request().method() === "POST");
+      await page.getByRole("button", { name: "End preview" }).click();
+      assert.equal((await response).status(), 202);
     } else {
       await verify(page, run, image, action);
     }

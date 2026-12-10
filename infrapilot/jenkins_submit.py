@@ -2,16 +2,21 @@
 
 import os
 
+from infrapilot.catalog import jenkins_project
 from infrapilot.db import connect
 from infrapilot.jenkins import enqueue_build, jenkins_settings
 
 
-def start_jenkins(run_id):
-    base, job_url, auth = jenkins_settings()
-    repository = os.environ.get("INFRAPILOT_JENKINS_REPOSITORY", "")
-    if not repository:
-        raise ValueError("Configure the repository assigned to the Jenkins job.")
+def run_settings(run_id):
+    with connect() as conn:
+        run = conn.execute("SELECT request FROM runs WHERE id = %s", (run_id,)).fetchone()
+    if run is None:
+        raise ValueError("Unknown InfraPilot run.")
+    project = jenkins_project(run["request"])
+    return jenkins_settings(project["job"] if project else None)
 
+
+def start_jenkins(run_id):
     with connect() as conn:
         run = conn.execute(
             "SELECT request FROM runs WHERE id = %s AND status = 'planned' FOR UPDATE",
@@ -19,14 +24,17 @@ def start_jenkins(run_id):
         ).fetchone()
         if run is None:
             raise ValueError("A planned run is required to start a Jenkins build.")
+        project = jenkins_project(run["request"])
+        base, job_url, auth = jenkins_settings(project["job"] if project else None)
+        repository = project["repository"] if project else os.environ.get("INFRAPILOT_JENKINS_REPOSITORY", "")
         if run["request"]["repository"] != repository:
             raise ValueError("The run repository does not match the configured Jenkins job.")
         existing = conn.execute(
-            "SELECT status, queue_url FROM jenkins_submissions WHERE run_id = %s", (run_id,)
+            "SELECT status, queue_url, job_url FROM jenkins_submissions WHERE run_id = %s", (run_id,)
         ).fetchone()
         if existing:
-            if existing["status"] == "queued":
-                return existing
+            if existing["status"] == "queued" and existing["job_url"] == job_url:
+                return {"status": existing["status"], "queue_url": existing["queue_url"]}
             raise ValueError("A submission already exists. Inspect the Jenkins queue before proceeding.")
         if conn.execute("SELECT 1 FROM ci_evidence WHERE run_id = %s", (run_id,)).fetchone():
             raise ValueError("Build evidence is already recorded for this run.")
@@ -62,7 +70,7 @@ def update_submission(run_id, status, queue_url=None, detail=None):
 def sync_jenkins(run_id):
     from infrapilot.jenkins import read_queue_item
 
-    base, job_url, auth = jenkins_settings()
+    base, job_url, auth = run_settings(run_id)
     with connect() as conn:
         submission = conn.execute(
             """
@@ -97,8 +105,8 @@ def sync_jenkins(run_id):
     return row["queue_state"], row["build_number"]
 
 
-def select_build(run_id, requested_number):
-    _, job_url, _ = jenkins_settings()
+def select_build(run_id, requested_number, *, settings=None):
+    _, job_url, _ = settings or run_settings(run_id)
     with connect() as conn:
         submission = conn.execute(
             "SELECT job_url, build_number FROM jenkins_submissions WHERE run_id = %s", (run_id,)

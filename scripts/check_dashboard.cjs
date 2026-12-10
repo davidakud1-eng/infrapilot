@@ -5,13 +5,13 @@ const { chromium } = require("playwright");
 
 async function submit(page, project, recording) {
   await page.getByText("Create preview", { exact: true }).click();
-  if (project) {
-    await page.getByLabel("Workflow").selectOption("github-actions-kind");
-    await page.locator(`#project-id option[value="${project}"]`).waitFor({ state: "attached" });
-    await page.getByLabel("Project", { exact: true }).selectOption(project);
-  } else {
-    await page.getByLabel("Repository (owner/name)").fill(process.env.INFRAPILOT_JENKINS_REPOSITORY);
-    await page.getByLabel("Workflow").selectOption("jenkins-kind");
+  const workflow = project ? "github-actions-kind" : "jenkins-kind";
+  const selection = project ?? "dp-mywebapp";
+  await page.getByLabel("Workflow").selectOption(workflow);
+  await page.locator(`#project-id option[value="${selection}"]`).waitFor({ state: "attached" });
+  await page.getByLabel("Project", { exact: true }).selectOption(selection);
+  if (workflow === "jenkins-kind") {
+    assert.equal(await page.locator('#project-id option[value="catalog-status"]').count(), 0);
   }
   await page.getByLabel("Full commit SHA").fill(process.env.INFRAPILOT_ACCEPTANCE_COMMIT);
   if (recording) await page.waitForTimeout(1800);

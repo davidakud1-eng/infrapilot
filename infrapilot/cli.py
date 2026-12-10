@@ -82,7 +82,7 @@ def main():
         preview_worker = commands.add_parser(name)
         preview_worker.add_argument("--context", required=True)
         preview_worker.add_argument("--namespace", required=True)
-        preview_worker.add_argument("--image-repository", required=name == "worker-jenkins-kind")
+        preview_worker.add_argument("--image-repository", help="Approved image repository for legacy Jenkins runs.")
         preview_worker.add_argument("--once", action="store_true")
         if name == "worker-github-actions-kind":
             preview_worker.add_argument("--image-pull-secret")
@@ -223,10 +223,12 @@ def main():
     if args.command == "fetch-jenkins-build":
         from infrapilot.evidence import record_evidence
         from infrapilot.jenkins import fetch_build_report
-        from infrapilot.jenkins_submit import select_build
+        from infrapilot.jenkins_submit import run_settings, select_build
 
         try:
-            report, provenance = fetch_build_report(select_build(args.run_id, args.build_number))
+            settings = run_settings(args.run_id)
+            number = select_build(args.run_id, args.build_number, settings=settings)
+            report, provenance = fetch_build_report(number, settings=settings)
             evidence = record_evidence(args.run_id, report, provenance)
         except ValueError as error:
             parser.exit(2, f"Could not import Jenkins evidence: {error}\n")

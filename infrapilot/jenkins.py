@@ -29,9 +29,10 @@ class BuildUnsuccessful(ValueError):
         super().__init__("Jenkins build must be complete with result SUCCESS.")
         self.result = result
 
-def jenkins_settings():
+def jenkins_settings(job=None):
     base = os.environ.get("INFRAPILOT_JENKINS_URL", "").rstrip("/")
-    job = os.environ.get("INFRAPILOT_JENKINS_JOB", "")
+    if job is None:
+        job = os.environ.get("INFRAPILOT_JENKINS_JOB", "")
     user = os.environ.get("INFRAPILOT_JENKINS_USER", "")
     token = os.environ.get("INFRAPILOT_JENKINS_TOKEN", "")
     parsed = urlsplit(base)
@@ -51,11 +52,11 @@ def jenkins_settings():
     return base, f"{base}{path}", auth
 
 
-def fetch_build_report(build_number):
+def fetch_build_report(build_number, *, settings=None):
     if not 1 <= build_number <= 2_147_483_647:
         raise ValueError("Enter a positive Jenkins build number.")
 
-    _, job_url, auth = jenkins_settings()
+    _, job_url, auth = settings or jenkins_settings()
     build_url = f"{job_url}/{build_number}/"
     opener = build_opener(RejectRedirects())
     metadata = json.loads(get(

@@ -239,9 +239,10 @@ let pendingSubmission = null;
 
 const projectSelect = document.querySelector("#project-id");
 const repositoryInput = document.querySelector("#repository");
+let projectCatalog;
 
 async function updateProjectFields() {
-  const catalogWorkflow = profileSelect.value === "github-actions-kind";
+  const catalogWorkflow = profileSelect.value !== "local-preview";
   document.querySelector("#repository-field").hidden = catalogWorkflow;
   repositoryInput.disabled = catalogWorkflow;
   document.querySelector("#project-field").hidden = !catalogWorkflow;
@@ -252,16 +253,24 @@ async function updateProjectFields() {
     "local-preview": "Use the local demo worker to plan this request.",
   };
   document.querySelector("#worker-hint").textContent = hints[profileSelect.value];
-  if (!catalogWorkflow || projectSelect.options.length) return;
+  if (!catalogWorkflow) return;
+  const selectedProject = projectSelect.value;
+  projectSelect.replaceChildren();
   try {
-    const response = await fetch("/projects");
-    if (!response.ok) throw new Error();
-    const projects = await response.json();
-    projectSelect.replaceChildren(...projects
-      .filter(project => project.profile === "github-actions-kind")
-      .map(project => new Option(project.name, project.id)));
+    if (!projectCatalog) {
+      const response = await fetch("/projects");
+      if (!response.ok) throw new Error();
+      projectCatalog = await response.json();
+    }
+    if (profileSelect.value === "local-preview") return;
+    const options = projectCatalog
+      .filter(project => (project.profiles ?? [project.profile]).includes(profileSelect.value))
+      .map(project => new Option(project.name, project.id));
+    projectSelect.replaceChildren(...options);
+    if (options.some(option => option.value === selectedProject)) projectSelect.value = selectedProject;
+    if (!options.length) createStatus.textContent = "No project is configured for this workflow.";
   } catch {
-    if (profileSelect.value === "github-actions-kind") {
+    if (profileSelect.value !== "local-preview") {
       createStatus.textContent = "Could not load the project catalog. Refresh the page and try again.";
     }
   }
@@ -277,7 +286,9 @@ createForm.addEventListener("submit", async (event) => {
   const projectId = fields.get("project_id");
   const repository = fields.get("repository")?.trim();
   if (!projectId && !/^[A-Za-z0-9_-]+\/[A-Za-z0-9_.-]+$/.test(repository ?? "")) {
-    createStatus.textContent = "Enter the repository as owner/name.";
+    createStatus.textContent = fields.get("profile") === "local-preview"
+      ? "Enter the repository as owner/name."
+      : "Select an approved project.";
     return;
   }
   const body = JSON.stringify({

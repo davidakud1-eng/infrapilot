@@ -7,6 +7,10 @@
       "provider": "github-actions",
       "image_package": "java-preview",
       "source_path": ".",
+      "jenkins": {
+        "job": "preview-build",
+        "image_repository_env": "INFRAPILOT_JENKINS_DP_IMAGE_REPOSITORY"
+      },
       "port": 8080,
       "health_path": "/actuator/health"
     },

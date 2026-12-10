@@ -54,7 +54,10 @@ def validate_browser_origin(request: Request, *, required=False):
 @app.get("/projects")
 def list_projects():
     return [
-        {"id": key, "name": project.name, "profile": f"{project.provider}-kind"}
+        {
+            "id": key, "name": project.name, "profile": f"{project.provider}-kind",
+            "profiles": [f"{project.provider}-kind"] + (["jenkins-kind"] if project.jenkins else []),
+        }
         for key, project in catalog.projects().items()
     ]
 
@@ -68,11 +71,13 @@ def submit(
 ):
     validate_browser_origin(http_request)
     payload = request.model_dump(exclude={"project_id"})
-    if request.profile == "github-actions-kind":
+    if request.profile == "github-actions-kind" or (
+        request.profile == "jenkins-kind" and request.project_id is not None
+    ):
         if http_request.client is None or http_request.client.host not in {"127.0.0.1", "::1"}:
-            raise HTTPException(403, "Submit GitHub Actions previews from the local InfraPilot host.")
+            raise HTTPException(403, "Submit catalog previews from the local InfraPilot host.")
         try:
-            project = catalog.resolve(request.project_id or catalog.DEFAULT_PROJECT)
+            project = catalog.resolve(request.project_id or catalog.DEFAULT_PROJECT, profile=request.profile)
         except ValueError as error:
             raise HTTPException(422, str(error)) from error
         if request.repository is not None and request.repository != project["repository"]:

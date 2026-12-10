@@ -512,3 +512,24 @@ Run **GitHub Actions to kind acceptance** on main with the Java
 `app_commit` and leave `build_run_id` and `workflow_sha` blank. The
 workflow builds both projects, opens their previews in Chromium, ends the
 DP preview, and checks that **InfraPilot Status** still responds.
+
+### Choose a catalog project for Jenkins
+
+Select **Jenkins to kind** and pick an approved project. **DP DevSecOps
+Platform** has both CI providers. **InfraPilot Status** uses GitHub Actions.
+For Jenkins, each configured catalog entry names a job on the worker's
+Jenkins controller and the environment variable holding the approved image
+repository. The worker uses the job and image settings for the selected project.
+
+For the included DP project, configure a `preview-build` job and set
+`INFRAPILOT_JENKINS_DP_IMAGE_REPOSITORY` to the exact image repository that
+the job publishes to. For another controller setup, review and update the
+catalog job path. Jenkins URL and credentials use the existing worker
+settings. The per-project job accepts `GIT_COMMIT` and `INFRAPILOT_RUN_ID`
+and must archive its normal build report.
+
+The hosted **Jenkins to kind acceptance** workflow configures the job and
+registry in a disposable environment. It selects the DP project in the
+browser and checks that the original Jenkins queue receipt survives a worker
+restart. Older CLI requests that supply a repository continue to use the
+worker's original single-job settings.

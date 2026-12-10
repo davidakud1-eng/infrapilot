@@ -1,12 +1,16 @@
 """Advance explicitly opted-in CI previews on kind."""
 
+import os
+import re
 import subprocess
 
 from psycopg.types.json import Jsonb
 
+from infrapilot.catalog import jenkins_project
 from infrapilot.cleanup import cleanup_one
 from infrapilot.db import connect
 from infrapilot.eks import deploy_eks, recover_eks
+from infrapilot.evidence import IMAGE_REF
 from infrapilot.jenkins_flow import advance_jenkins
 from infrapilot.preflight import validate_target
 from infrapilot.preview import validate_context
@@ -57,10 +61,10 @@ def tick_preview(context, namespace, image_repository, *, github=None):
 
         def checkpoint(result):
             # Keep the receipt and dispatch timestamp through deployment and recovery.
-            if github is not None:
-                for key in ("github_run_id", "github_url", "github_started_at"):
-                    if key in previous and key not in result:
-                        result[key] = previous[key]
+            durable_fields = ("github_run_id", "github_url", "github_started_at", "jenkins_image_repository")
+            for key in durable_fields:
+                if key in previous and key not in result:
+                    result[key] = previous[key]
             save_stage(conn, run["id"], config, result)
 
         checkpoint(previous)
@@ -100,7 +104,20 @@ def advance_preview(run, config, previous, checkpoint, *, github):
         }
         image_repository = project["image_repository"]
     else:
-        result = advance_jenkins(run_id)
+        project = jenkins_project(run["request"])
+        if project:
+            setting = project["image_repository_env"]
+            image_repository = os.environ.get(setting, "")
+            if not re.fullmatch(IMAGE_REF, f"{image_repository}@sha256:{'0' * 64}"):
+                raise ValueError(f"Configure the approved image repository in {setting}.")
+            if previous.get("jenkins_image_repository", image_repository) != image_repository:
+                raise ValueError("The approved Jenkins image repository changed after submission.")
+            previous["jenkins_image_repository"] = image_repository
+            checkpoint(previous)
+            deploy_options = {"port": project["port"], "health_path": project["health_path"]}
+        elif not image_repository:
+            raise ValueError("Provide --image-repository for a legacy Jenkins request.")
+        result = advance_jenkins(run_id, catalog_job=project is not None)
     if result["stage"] not in {"eligible", "deploying"}:
         return result
 

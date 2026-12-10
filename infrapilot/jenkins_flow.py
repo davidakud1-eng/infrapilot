@@ -3,10 +3,10 @@
 from infrapilot.db import connect
 from infrapilot.evidence import record_evidence
 from infrapilot.jenkins import BuildIncomplete, BuildUnsuccessful, fetch_build_report
-from infrapilot.jenkins_submit import start_jenkins, sync_jenkins
+from infrapilot.jenkins_submit import run_settings, start_jenkins, sync_jenkins
 
 
-def advance_jenkins(run_id):
+def advance_jenkins(run_id, *, catalog_job=False):
     with connect() as conn:
         build = conn.execute(
             "SELECT evidence FROM ci_evidence WHERE run_id = %s", (run_id,)
@@ -20,6 +20,10 @@ def advance_jenkins(run_id):
         evidence = build["evidence"]
         if evidence.get("provenance", {}).get("source") != "jenkins-api":
             raise ValueError("This run already has locally imported evidence.")
+        if catalog_job:
+            _, job_url, _ = run_settings(run_id)
+            if evidence["provenance"].get("build_url") != f"{job_url}/{evidence['report']['build_id']}/":
+                raise ValueError("The saved build evidence belongs to another Jenkins job.")
         return evidence_result(evidence)
 
     if submission is None:
@@ -38,7 +42,7 @@ def advance_jenkins(run_id):
         return {"stage": state}
 
     try:
-        report, provenance = fetch_build_report(number)
+        report, provenance = fetch_build_report(number, settings=run_settings(run_id))
     except BuildIncomplete:
         return {"stage": "building", "build_number": number}
     except BuildUnsuccessful as error:

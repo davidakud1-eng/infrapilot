@@ -25,6 +25,7 @@ for node in $(kind get nodes --name "$cluster"); do
     printf '[host."http://%s"]\n' "$registry_address" | docker exec -i "$node" sh -c "cat > '$folder/hosts.toml'"
 done
 export INFRAPILOT_ACCEPTANCE_IMAGE="$registry_address/infrapilot/payments"
+export INFRAPILOT_JENKINS_DP_IMAGE_REPOSITORY="$INFRAPILOT_ACCEPTANCE_IMAGE"
 export INFRAPILOT_JENKINS_REPOSITORY=davidakud1-eng/dp-mywebapp
 export INFRAPILOT_JENKINS_USER=infrapilot
 export INFRAPILOT_JENKINS_JOB=preview-build

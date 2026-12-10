@@ -26,7 +26,6 @@ def main():
     print(f"Preview submitted in browser: {run}", flush=True)
     worker = (
         "worker-jenkins-kind", "--context", CONTEXT, "--namespace", NAMESPACE,
-        "--image-repository", os.environ["INFRAPILOT_ACCEPTANCE_IMAGE"],
     )
 
     # The first process exits after submission. The next one resumes the saved run.

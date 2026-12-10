@@ -47,6 +47,20 @@ jobs:
           "$prefix/node_modules/.bin/playwright" install --with-deps chromium
           echo "NODE_PATH=$prefix/node_modules" >> "$GITHUB_ENV"
 
+      - name: Set up FFmpeg for the browser demo
+        if: inputs.record_demo && !inputs.build_run_id
+        shell: bash
+        run: |
+          if ! command -v ffmpeg >/dev/null; then
+            sudo apt-get update -q
+            sudo apt-get install -y --no-install-recommends ffmpeg
+          fi
+          ffmpeg -hide_banner -encoders > "$RUNNER_TEMP/infrapilot-ffmpeg-encoders.txt"
+          if ! grep -qw libx264 "$RUNNER_TEMP/infrapilot-ffmpeg-encoders.txt"; then
+            echo "FFmpeg must provide the libx264 encoder for the demo MP4." >&2
+            exit 1
+          fi
+
       - name: Verify, deploy, open and end a preview
         shell: bash
         env:

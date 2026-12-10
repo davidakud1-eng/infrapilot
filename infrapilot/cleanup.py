@@ -74,11 +74,15 @@ def remove_release(run_id, context, target):
         resources.append(f"configmap/{release}")
 
     helm_target = ("--kube-context", context, "--namespace", namespace)
-    releases = json.loads(command(
-        "helm", "list", *helm_target, "--all", "--filter", f"^{release}$", "-o", "json"
-    ))
-    if any(item["name"] == release for item in releases):
+    try:
         values = json.loads(command("helm", "get", "values", release, *helm_target, "-o", "json"))
+    except subprocess.CalledProcessError as error:
+        # An earlier attempt can have removed Helm's release record already.
+        # Still verify that Kubernetes resources are gone below.
+        lines = (error.stderr or "").strip().splitlines()
+        if error.returncode != 1 or not lines or lines[-1] != "Error: release: not found":
+            raise
+    else:
         if not isinstance(values, dict) or values.get("ownerRun") != str(run_id):
             raise ValueError("Helm release ownership could not be verified.")
         command("helm", "uninstall", release, *helm_target, "--wait", "--timeout", "90s")

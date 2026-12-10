@@ -61,7 +61,10 @@ def tick_preview(context, namespace, image_repository, *, github=None):
 
         def checkpoint(result):
             # Keep the receipt and dispatch timestamp through deployment and recovery.
-            durable_fields = ("github_run_id", "github_url", "github_started_at", "jenkins_image_repository")
+            durable_fields = (
+                "github_run_id", "github_url", "github_started_at", "jenkins_image_repository",
+                "github_report_retries", "github_report_retry_at",
+            )
             for key in durable_fields:
                 if key in previous and key not in result:
                     result[key] = previous[key]

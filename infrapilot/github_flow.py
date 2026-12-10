@@ -8,10 +8,11 @@ import time
 from infrapilot import catalog
 from infrapilot.evidence import record_evidence
 from infrapilot.github_actions import (
-    WORKFLOW, approved_workflow, fetch_report, package_repository, validate_run,
+    WORKFLOW, ReportDownloadUnavailable, approved_workflow, fetch_report, package_repository, validate_run,
 )
 
 BUILD_TIMEOUT = 40 * 60
+REPORT_RETRY_DELAYS = (10, 20, 40)
 
 
 def configuration(image_repository, image_pull_secret):
@@ -98,8 +99,11 @@ def advance(run, config, previous, checkpoint, project):
             "github_url": f"https://github.com/{repository}/actions/runs/{build_id}",
         }
 
-    if time.time() - previous["github_started_at"] > BUILD_TIMEOUT:
+    now = time.time()
+    if now - previous["github_started_at"] > BUILD_TIMEOUT:
         return {"stage": "needs_review", "detail": "Timed out waiting for the recorded GitHub Actions run."}
+    if now < previous.get("github_report_retry_at", 0):
+        return previous
     try:
         build = api(f"repos/{repository}/actions/runs/{build_id}")
     except ValueError:
@@ -115,6 +119,17 @@ def advance(run, config, previous, checkpoint, project):
             return {"stage": "cancelled"}
         return {"stage": "build_failed", "detail": "The GitHub Actions build did not pass."}
 
-    report, provenance = fetch_report(build_id, metadata=api, project=project)
+    try:
+        report, provenance = fetch_report(build_id, metadata=api, project=project)
+    except ReportDownloadUnavailable as error:
+        retries = previous.get("github_report_retries", 0)
+        if retries == len(REPORT_RETRY_DELAYS):
+            return {"stage": "needs_review", "detail": f"{error} The worker exhausted the report download retries."}
+        return {
+            "stage": "retrying_report",
+            "detail": f"{error} Retrying the report for GitHub run {build_id}.",
+            "github_report_retries": retries + 1,
+            "github_report_retry_at": time.time() + REPORT_RETRY_DELAYS[retries],
+        }
     evidence = record_evidence(run["id"], report, provenance)
     return {"stage": "eligible" if evidence["decision"]["eligible"] else "blocked"}

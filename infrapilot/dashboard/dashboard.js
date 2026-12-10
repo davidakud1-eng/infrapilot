@@ -11,6 +11,7 @@ let refreshVersion = 0;
 let listSnapshot = "";
 const endingRuns = new Set();
 const automationLabels = {
+  retrying_report: "Retrying build report download",
   dispatching: "Requesting build", queued: "Build queued", waiting: "Waiting for Jenkins", building: "Building",
   blocked: "Release blocked", cancelled: "Build cancelled", build_failed: "Build failed",
   needs_review: "Needs review", deployment_failed: "Deployment failed", deploying: "Deploying",

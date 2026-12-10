@@ -20,6 +20,10 @@ MAX_ARCHIVE = 131_072
 MAX_REPORT = 65_536
 
 
+class ReportDownloadUnavailable(ValueError):
+    """A temporary error fetching the verified artifact URL."""
+
+
 def github_json(path):
     request = Request(
         f"https://api.github.com/{path}",
@@ -127,8 +131,17 @@ def load_archive(prefix, artifact_id, archive_path):
             ["gh", "api", "--hostname", "github.com", f"{prefix}/artifacts/{artifact_id}/zip"],
             capture_output=True, check=True, timeout=30,
         )
-    except (OSError, subprocess.SubprocessError) as error:
-        raise ValueError("Could not download the report. Use authenticated gh or pass the downloaded ZIP with --archive.") from error
+    except subprocess.TimeoutExpired as error:
+        raise ReportDownloadUnavailable("GitHub did not finish sending the build report in time.") from error
+    except subprocess.CalledProcessError as error:
+        detail = (error.stderr or b"").decode("utf-8", errors="replace")
+        if re.search(r"\b(?:HTTP(?: error)?|status(?: code)?)\s*[:=]?\s*(?:404|408|429|5[0-9]{2})\b", detail, re.I) or re.search(
+            r"\b(?:connection reset|connection refused|timeout|timed out|temporary failure)\b", detail, re.I,
+        ):
+            raise ReportDownloadUnavailable("GitHub temporarily could not send the build report.") from error
+        raise ValueError("Could not download the report. Check gh access or pass the downloaded ZIP with --archive.") from error
+    except OSError as error:
+        raise ValueError("Could not start gh. Check that it is installed and on PATH.") from error
     return result.stdout
 
 

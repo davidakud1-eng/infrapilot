@@ -587,3 +587,40 @@ will keep the EKS roles disabled.
 The handoff validates the data shape. Live SSH access, EKS connectivity,
 Jenkins readiness, and execution of Terraform or Ansible from the InfraPilot
 worker belong to the following bootstrap stages.
+
+### Check or configure the DP hosts from InfraPilot
+
+Use a Linux Ansible control node or WSL with `ansible-playbook` in PATH.
+Install the collections declared in `dp-ansible/requirements.yml` using
+`ansible-galaxy collection install -r requirements.yml` from that checkout.
+With the InfraPilot and dp-ansible repositories side by side, run:
+
+```sh
+infrapilot bootstrap-configure examples/bootstrap/terraform-output.json \
+  --ansible-repo ../dp-ansible --require-eks
+```
+
+This runs Ansible in host-list mode. InfraPilot generates a temporary
+extra-vars file and passes it to the existing `inventory/hosts-dev.yml`
+and `playbooks/site.yml`. Ansible gives those host values precedence over
+`inventory/group_vars/all/hosts.yml`. It runs from the checked-out Ansible
+repository so the roles, group variables, and config load as usual.
+
+For an authorized live run, use the real output saved from Terraform and
+add `--execute`. Provide your reviewed SSH known-host keys and use
+`--ssh-key-file PATH` or `--vault-password-file PATH` when needed. Apply
+the companion dp-ansible patch first so the Jenkins verification role keeps
+the check for the password file without printing its contents.
+
+Set `INFRAPILOT_JENKINS_URL` to the trusted HTTPS endpoint for the controller
+you are configuring, plus the existing Jenkins job, username, and token
+settings. After Ansible succeeds, InfraPilot checks that the configured job
+reports itself buildable and exposes both `GIT_COMMIT` and
+`INFRAPILOT_RUN_ID`. If the check fails, use
+`infrapilot bootstrap-check-jenkins` after resolving the issue. That
+rechecks readiness without replaying Ansible or triggering a build.
+
+The current DP application Jenkinsfile still uses its existing Artifactory
+address and deployment control. The future InfraPilot-compatible job
+needs the pinned-commit inputs and verified build-report contract before
+automated EKS deployment can use it.

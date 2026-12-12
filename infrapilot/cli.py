@@ -104,6 +104,16 @@ def main():
     bootstrap.add_argument("terraform_output", type=Path)
     bootstrap.add_argument("--out", type=Path, help="Write a new UTF-8 JSON file instead of printing.")
     bootstrap.add_argument("--require-eks", action="store_true", help="Reject output for an infrastructure-only plan.")
+    configure = commands.add_parser(
+        "bootstrap-configure", help="Preview the DP Ansible targets, or configure them with explicit execution.",
+    )
+    configure.add_argument("terraform_output", type=Path)
+    configure.add_argument("--ansible-repo", type=Path, required=True)
+    configure.add_argument("--require-eks", action="store_true")
+    configure.add_argument("--execute", action="store_true")
+    configure.add_argument("--ssh-key-file", type=Path)
+    configure.add_argument("--vault-password-file", type=Path)
+    commands.add_parser("bootstrap-check-jenkins", help="Check the configured Jenkins job without starting a build.")
     args = parser.parse_args()
 
     if args.command == "bootstrap-inventory":
@@ -118,6 +128,26 @@ def main():
                     output.write(variables)
         except (ValueError, OSError) as error:
             parser.exit(2, f"Could not generate Ansible variables: {error}\n")
+        return
+
+    if args.command in {"bootstrap-configure", "bootstrap-check-jenkins"}:
+        from infrapilot.bootstrap_configure import check_jenkins_ready, configure_from_output
+
+        try:
+            if args.command == "bootstrap-check-jenkins":
+                job_url = check_jenkins_ready()
+            else:
+                job_url = configure_from_output(
+                    args.terraform_output, args.ansible_repo,
+                    execute=args.execute, require_eks=args.require_eks,
+                    ssh_key_file=args.ssh_key_file, vault_password_file=args.vault_password_file,
+                )
+        except subprocess.CalledProcessError as error:
+            parser.exit(2, f"Ansible stopped with exit code {error.returncode}. See the playbook output.\n")
+        except (ValueError, OSError) as error:
+            parser.exit(2, f"Bootstrap check failed: {error}\n")
+        if job_url:
+            print(f"Jenkins job is ready: {job_url}")
         return
 
     if args.command == "fetch-github-actions-build":

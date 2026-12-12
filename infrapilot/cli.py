@@ -110,11 +110,45 @@ def main():
     configure.add_argument("terraform_output", type=Path)
     configure.add_argument("--ansible-repo", type=Path, required=True)
     configure.add_argument("--require-eks", action="store_true")
+    configure.add_argument("--inventory", choices=("dev", "prod"), default="dev")
     configure.add_argument("--execute", action="store_true")
     configure.add_argument("--ssh-key-file", type=Path)
     configure.add_argument("--vault-password-file", type=Path)
     commands.add_parser("bootstrap-check-jenkins", help="Check the configured Jenkins job without starting a build.")
+    plan = commands.add_parser("bootstrap-plan", help="Create a saved Terraform plan for review.")
+    plan.add_argument("--terraform-repo", type=Path, required=True)
+    plan.add_argument("--ansible-repo", type=Path, required=True)
+    plan.add_argument("--run-dir", type=Path, required=True)
+    plan.add_argument("--workspace", default="default")
+    plan.add_argument("--backend-config", type=Path)
+    plan.add_argument("--enable-eks", action="store_true")
+    apply = commands.add_parser("bootstrap-apply", help="Apply an approved plan and configure the DP platform.")
+    apply.add_argument("--run-dir", type=Path, required=True)
+    apply.add_argument("--approve-sha256", required=True)
+    apply.add_argument("--ssh-key-file", type=Path)
+    apply.add_argument("--vault-password-file", type=Path)
     args = parser.parse_args()
+
+    if args.command in {"bootstrap-plan", "bootstrap-apply"}:
+        from infrapilot.bootstrap_flow import apply_plan, create_plan
+
+        try:
+            if args.command == "bootstrap-plan":
+                state = create_plan(
+                    args.terraform_repo, args.ansible_repo, args.run_dir, workspace=args.workspace,
+                    backend_config=args.backend_config, enable_eks=args.enable_eks,
+                )
+            else:
+                state = apply_plan(
+                    args.run_dir, args.approve_sha256,
+                    ssh_key_file=args.ssh_key_file, vault_password_file=args.vault_password_file,
+                )
+        except subprocess.CalledProcessError as error:
+            parser.exit(2, f"Ansible stopped with exit code {error.returncode}. See the playbook output.\n")
+        except (ValueError, OSError) as error:
+            parser.exit(2, f"Bootstrap stopped: {error}\n")
+        print(json.dumps(state, indent=2))
+        return
 
     if args.command == "bootstrap-inventory":
         from infrapilot.bootstrap_inventory import render_inventory_vars
@@ -139,7 +173,7 @@ def main():
             else:
                 job_url = configure_from_output(
                     args.terraform_output, args.ansible_repo,
-                    execute=args.execute, require_eks=args.require_eks,
+                    execute=args.execute, require_eks=args.require_eks, inventory=args.inventory,
                     ssh_key_file=args.ssh_key_file, vault_password_file=args.vault_password_file,
                 )
         except subprocess.CalledProcessError as error:

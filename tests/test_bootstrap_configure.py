@@ -16,7 +16,7 @@ class ConfigureBootstrapTest(unittest.TestCase):
         directory = tempfile.TemporaryDirectory()
         self.addCleanup(directory.cleanup)
         self.checkout = Path(directory.name)
-        for name in ("ansible.cfg", "inventory/hosts-dev.yml", "playbooks/site.yml"):
+        for name in ("ansible.cfg", "inventory/hosts-dev.yml", "inventory/hosts-prod.yml", "playbooks/site.yml"):
             path = self.checkout / name
             path.parent.mkdir(parents=True, exist_ok=True)
             path.touch()
@@ -37,6 +37,35 @@ class ConfigureBootstrapTest(unittest.TestCase):
             configure_from_output(FIXTURE, self.checkout, require_eks=True)
         self.assertFalse(Path(playbook.call_args.args[0][5][1:]).exists())
         jenkins.assert_not_called()
+
+    def test_production_preview_lists_hosts_without_running_address_check(self):
+        with patch("infrapilot.bootstrap_configure.subprocess.run") as run:
+            configure_from_output(FIXTURE, self.checkout, inventory="prod", require_eks=True)
+        run.assert_called_once()
+        args = run.call_args.args[0]
+        self.assertEqual(args[:3], ["ansible-playbook", "-i", "inventory/hosts-prod.yml"])
+        self.assertIn("--list-hosts", args)
+
+    def test_production_execution_rejects_a_runner_with_the_wrong_private_address(self):
+        address = subprocess.CompletedProcess([], 0, stdout='[{"addr_info":[{"local":"10.20.2.99"}]}]')
+        with patch("infrapilot.bootstrap_configure.jenkins_settings", return_value=SETTINGS), \
+             patch("infrapilot.bootstrap_configure.subprocess.run", return_value=address) as run:
+            with self.assertRaisesRegex(ValueError, "Platform Ops host"):
+                configure_from_output(FIXTURE, self.checkout, inventory="prod", execute=True)
+        run.assert_called_once()
+        self.assertEqual(run.call_args.args[0], ["ip", "-j", "-4", "address", "show"])
+
+    def test_production_execution_uses_private_inventory_on_platform_ops(self):
+        address = subprocess.CompletedProcess([], 0, stdout='[{"addr_info":[{"local":"10.20.2.13"}]}]')
+        with patch("infrapilot.bootstrap_configure.jenkins_settings", return_value=SETTINGS), \
+             patch("infrapilot.bootstrap_configure.subprocess.run", side_effect=[address, None]) as run, \
+             patch("infrapilot.bootstrap_configure.check_jenkins_ready", return_value=SETTINGS[1]):
+            self.assertEqual(
+                configure_from_output(FIXTURE, self.checkout, inventory="prod", execute=True),
+                SETTINGS[1],
+            )
+        self.assertEqual(run.call_args.args[0][:3], ["ansible-playbook", "-i", "inventory/hosts-prod.yml"])
+        self.assertNotIn("--list-hosts", run.call_args.args[0])
 
     def test_playbook_failure_skips_jenkins_and_readiness_failure_is_actionable(self):
         with patch("infrapilot.bootstrap_configure.jenkins_settings", return_value=SETTINGS), \

@@ -31,27 +31,54 @@ def check_jenkins_ready(settings=None):
     return job_url
 
 
-def configure_from_output(
+def ansible_checkout(repo: Path) -> Path:
+    checkout = repo.resolve()
+    for path in ("ansible.cfg", "inventory/hosts-dev.yml", "playbooks/site.yml"):
+        if not (checkout / path).is_file():
+            raise ValueError(f"The dp-ansible checkout is missing {path}.")
+    return checkout
+
+
+def verify_platform_ops_address(expected: str):
+    try:
+        result = subprocess.run(
+            ["ip", "-j", "-4", "address", "show"], capture_output=True, text=True, check=True,
+        )
+        addresses = {
+            address.get("local")
+            for interface in json.loads(result.stdout)
+            for address in interface.get("addr_info", [])
+        }
+    except (OSError, ValueError, subprocess.CalledProcessError) as error:
+        raise ValueError("Could not check this runner's private IPv4 addresses with iproute2.") from error
+    if expected not in addresses:
+        raise ValueError("Run the production playbook on the Platform Ops host from the Terraform output.")
+
+
+def run_playbook(
     terraform_output: Path, ansible_repo: Path, *,
-    execute: bool = False, require_eks: bool = False,
+    execute: bool = False, require_eks: bool = False, inventory: str = "dev",
     ssh_key_file: Path | None = None, vault_password_file: Path | None = None,
 ):
     extra_vars = json.loads(render_inventory_vars(terraform_output, require_eks=require_eks))
-    checkout = ansible_repo.resolve()
-    inventory = "inventory/hosts-dev.yml"
-    playbook = "playbooks/site.yml"
-    for path in ("ansible.cfg", inventory, playbook):
-        if not (checkout / path).is_file():
-            raise ValueError(f"The dp-ansible checkout is missing {path}.")
+    checkout = ansible_checkout(ansible_repo)
+    if inventory not in {"dev", "prod"}:
+        raise ValueError("Choose the dev or prod Ansible inventory.")
+    inventory_path = f"inventory/hosts-{inventory}.yml"
+    if not (checkout / inventory_path).is_file():
+        raise ValueError(f"The dp-ansible checkout is missing {inventory_path}.")
+    if execute and inventory == "prod":
+        verify_platform_ops_address(extra_vars["platform_ops_private_ip"])
     if ssh_key_file is not None:
         extra_vars["ansible_ssh_private_key_file"] = str(ssh_key_file.resolve(strict=True))
 
-    # Validate controller and job configuration before running a mutating play.
-    settings = jenkins_settings() if execute else None
     with TemporaryDirectory(prefix="infrapilot-ansible-") as temp:
         variables = Path(temp) / "bootstrap-vars.json"
         variables.write_text(json.dumps(extra_vars), encoding="utf-8")
-        args = ["ansible-playbook", "-i", inventory, playbook, "--extra-vars", f"@{variables}"]
+        args = [
+            "ansible-playbook", "-i", inventory_path, "playbooks/site.yml",
+            "--extra-vars", f"@{variables}",
+        ]
         if not execute:
             args.append("--list-hosts")
         if vault_password_file is not None:
@@ -60,6 +87,18 @@ def configure_from_output(
             args, cwd=checkout, check=True,
             env={**os.environ, "ANSIBLE_CONFIG": str(checkout / "ansible.cfg"), "ANSIBLE_HOST_KEY_CHECKING": "True"},
         )
+
+
+def configure_from_output(
+    terraform_output: Path, ansible_repo: Path, *,
+    execute: bool = False, require_eks: bool = False, inventory: str = "dev",
+    ssh_key_file: Path | None = None, vault_password_file: Path | None = None,
+):
+    settings = jenkins_settings() if execute else None
+    run_playbook(
+        terraform_output, ansible_repo, execute=execute, require_eks=require_eks, inventory=inventory,
+        ssh_key_file=ssh_key_file, vault_password_file=vault_password_file,
+    )
 
     if execute:
         try:

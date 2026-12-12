@@ -624,3 +624,72 @@ The current DP application Jenkinsfile still uses its existing Artifactory
 address and deployment control. The future InfraPilot-compatible job
 needs the pinned-commit inputs and verified build-report contract before
 automated EKS deployment can use it.
+
+### Run the bootstrap with a reviewed Terraform plan
+
+Use WSL or Linux with Terraform and Ansible installed. Use checkouts that
+include the `infrapilot_bootstrap` Terraform output and the Ansible change
+that removes the Jenkins password from logs. Select an authorized backend
+and workspace where InfraPilot is the designated Terraform apply path.
+Keep the Jenkins infrastructure apply disabled for that state. For a new
+environment, review the infrastructure variables as well as the backend
+key to avoid conflicting with existing resources.
+
+Create a plan, then review the exact plan file:
+
+```sh
+infrapilot bootstrap-plan --terraform-repo ../dp-platform-infra \
+  --ansible-repo ../dp-ansible --run-dir ~/infra-runs/dp-bootstrap --enable-eks
+TF_DATA_DIR="$HOME/infra-runs/dp-bootstrap/terraform-data" terraform -chdir=../dp-platform-infra show -no-color ~/infra-runs/dp-bootstrap/platform.tfplan
+```
+
+Choose a new run directory for each plan. Omit `--enable-eks` for
+infrastructure only. The default Terraform workspace is `default`.
+Pass `--workspace` or `--backend-config` when the approved environment
+uses another workspace or backend configuration. Keep the run directory
+private and outside Git. Terraform plan files and backend configuration
+can contain sensitive data.
+
+For an authorized apply, configure the Jenkins HTTPS endpoint, job and
+credentials before invoking the following command. Use the SHA-256 printed
+by `bootstrap-plan` for the reviewed plan. Pass the SSH key or Vault password
+file options from the configuration step if needed.
+
+```sh
+infrapilot bootstrap-apply --run-dir ~/infra-runs/dp-bootstrap \
+  --approve-sha256 REVIEWED_PLAN_SHA256
+```
+
+InfraPilot applies the saved plan, exports only `infrapilot_bootstrap`, and
+runs Ansible against those addresses. It then checks Jenkins readiness.
+The `bootstrap.json` checkpoint distinguishes an interrupted or failed
+Terraform apply from a completed apply followed by an Ansible or Jenkins
+failure. If apply is interrupted, inspect Terraform state and generate a
+new plan after reconciling it. After a downstream failure, running
+`bootstrap-apply` with the same approved run resumes from the saved phase.
+If Ansible failed partway, review its output before retrying the playbook.
+If Ansible finished, only the Jenkins readiness check is retried.
+
+The ready state ends this bootstrap command. The application build and
+EKS deployment remain separate steps.
+
+#### Configure from the Platform Ops host
+
+After the initial bootstrap, the InfraPilot CLI on Platform Ops can run
+the Ansible handoff through the production inventory. That inventory
+uses the current Terraform private addresses for Jenkins and the build
+agent. Its Platform Ops entry runs locally, so InfraPilot verifies that
+the runner has the private address from the Terraform output before
+executing the playbook.
+
+Run the host listing first with current Terraform output. To execute from
+Platform Ops, repeat with `--execute` and supply the existing Jenkins
+readiness credentials, SSH key and Ansible Vault password file as needed.
+
+```bash
+infrapilot bootstrap-configure /path/to/bootstrap-output.json \
+  --ansible-repo /path/to/dp-ansible --inventory prod --require-eks
+```
+
+See the InfraPilot section of the Ansible repository for the opt-in
+systemd installation and dashboard access.

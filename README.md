@@ -693,3 +693,46 @@ infrapilot bootstrap-configure /path/to/bootstrap-output.json \
 
 See the InfraPilot section of the Ansible repository for the opt-in
 systemd installation and dashboard access.
+
+### Run a Jenkins preview against bootstrapped EKS
+
+Run the EKS worker on the InfraPilot host with its database settings,
+trusted kubeconfig, and the same Jenkins URL, job, user and API token
+used for bootstrap. Set `INFRAPILOT_JENKINS_REPOSITORY` to the source
+repository that job is configured to build. The worker uses the Java
+chart defaults of port 8080 and `/actuator/health` for this path.
+
+The worker needs `bootstrap.json` and `terraform-output.json` from a
+completed EKS-enabled bootstrap. If bootstrap ran elsewhere, transfer
+those two files to a private directory on the worker host. The kubeconfig
+context name must be the full ARN for the cluster in the Terraform
+output. Use an existing preview namespace with the permissions verified
+by `preflight-eks`. The cluster must be able to pull the approved image.
+
+The configured job builds the requested SHA and archives
+`infrapilot-build-report.json`. Use the example in
+`examples/jenkins-report-stage.groovy` to adapt the build-only job.
+EKS requires tests, JaCoCo, Sonar, Snyk, and an image scan for the exact
+published digest. The existing infrastructure Jenkins pipeline should
+continue to serve its own workflow. Configure a separate build job for
+the InfraPilot flow.
+
+Start the worker with the approved target and image repository.
+
+```sh
+infrapilot worker-jenkins-eks --bootstrap-run-dir /path/to/bootstrap-run \
+  --context EXPECTED_EKS_CLUSTER_ARN --namespace infrapilot-preview \
+  --image-repository APPROVED_REGISTRY_IMAGE_REPOSITORY
+```
+
+In a second shell, with the InfraPilot API running, submit the request.
+
+```sh
+infrapilot submit davidakud1-eng/dp-mywebapp FULL_APP_COMMIT_SHA --profile jenkins-eks
+```
+
+The worker records the Jenkins queue receipt, checks the report from the
+assigned build, and deploys the approved digest with Helm. It verifies
+rollout, the live image and application health. Keep the worker running
+to process expiry and cleanup. The dashboard displays progress for the
+run. Submit EKS requests from the CLI for this version.

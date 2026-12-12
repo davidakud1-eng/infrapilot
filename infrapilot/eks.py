@@ -32,7 +32,7 @@ def accepted_build(evidence, image_repository, kind_ci=False, *, provider="jenki
 def deploy_eks(
     run_id, context, namespace, image_repository, *,
     kind_ci=False, provider="jenkins", image_pull_secret=None,
-    port=8080, health_path="/actuator/health",
+    port=8080, health_path="/actuator/health", approved_jenkins_job=None, expected_namespace_uid=None,
 ):
     validate_target(context, namespace)
     if kind_ci != context.startswith("kind-"):
@@ -48,11 +48,26 @@ def deploy_eks(
     with connect() as conn:
         lock_run(conn, run_id)
         row = conn.execute(
-            "SELECT evidence FROM ci_evidence WHERE run_id = %s", (run_id,)
+            """
+            SELECT runs.request->>'profile' AS profile, ci_evidence.evidence,
+                   jenkins_submissions.job_url, jenkins_submissions.queue_state,
+                   jenkins_submissions.build_number
+            FROM runs LEFT JOIN ci_evidence ON ci_evidence.run_id = runs.id
+            LEFT JOIN jenkins_submissions ON jenkins_submissions.run_id = runs.id
+            WHERE runs.id = %s
+            """, (run_id,)
         ).fetchone()
         report = accepted_build(
             row["evidence"] if row else None, image_repository, kind_ci, provider=provider,
         )
+        if row["profile"] == "jenkins-eks":
+            provenance = row["evidence"]["provenance"]
+            if (
+                kind_ci or not approved_jenkins_job or approved_jenkins_job != row["job_url"]
+                or row["queue_state"] != "assigned" or str(row["build_number"]) != report.build_id
+                or provenance.get("build_url") != f"{approved_jenkins_job}/{report.build_id}/"
+            ):
+                raise ValueError("EKS automation requires evidence from the Jenkins build assigned to this run.")
         if kind_ci:
             validate_local_api(context)
         helm_values = (
@@ -70,10 +85,13 @@ def deploy_eks(
             if secret_type.strip() != "kubernetes.io/dockerconfigjson":
                 raise ValueError("The pull secret must be a kubernetes.io/dockerconfigjson Secret.")
             helm_values += ("--set-string", f"imagePullSecret={image_pull_secret}")
+        actual_namespace_uid = namespace_uid(context, namespace)
+        if expected_namespace_uid is not None and actual_namespace_uid != expected_namespace_uid:
+            raise ValueError("The EKS namespace identity changed before deployment.")
         target = {
             "profile": "kind-ci" if kind_ci else "eks-java", "context": context, "namespace": namespace,
             "release": release, "image": report.image, "health_path": health_path,
-            "namespace_uid": namespace_uid(context, namespace),
+            "namespace_uid": actual_namespace_uid,
         }
         claimed = conn.execute(
             """

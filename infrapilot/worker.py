@@ -28,7 +28,7 @@ def run_once(demo_gate="unavailable", profile=None):
             "preview": run["request"],
             "steps": ["release_gate", "helm_deploy", "verify", "schedule_cleanup"],
         }
-        provider = {"jenkins-kind": "jenkins", "github-actions-kind": "github_actions"}.get(
+        provider = {"jenkins-kind": "jenkins", "jenkins-eks": "jenkins", "github-actions-kind": "github_actions"}.get(
             run["request"].get("profile")
         )
         if provider:

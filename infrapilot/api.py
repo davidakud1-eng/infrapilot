@@ -31,7 +31,7 @@ class PreviewRequest(BaseModel):
     )
     project_id: str | None = Field(default=None, pattern=r"^[a-z0-9]+(?:-[a-z0-9]+)*$", max_length=80)
     commit: str = Field(pattern=r"^[0-9a-f]{40}$")
-    profile: Literal["local-preview", "jenkins-kind", "github-actions-kind"] = "local-preview"
+    profile: Literal["local-preview", "jenkins-kind", "github-actions-kind", "jenkins-eks"] = "local-preview"
     expires_in_hours: int = Field(default=8, ge=1, le=24)
 
 
@@ -70,6 +70,10 @@ def submit(
     key: Annotated[str, Header(alias="Idempotency-Key", min_length=1, max_length=128)],
 ):
     validate_browser_origin(http_request)
+    if request.profile == "jenkins-eks" and (
+        http_request.client is None or http_request.client.host not in {"127.0.0.1", "::1"}
+    ):
+        raise HTTPException(403, "Submit EKS previews from the local InfraPilot host.")
     payload = request.model_dump(exclude={"project_id"})
     if request.profile == "github-actions-kind" or (
         request.profile == "jenkins-kind" and request.project_id is not None

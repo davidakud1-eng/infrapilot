@@ -28,7 +28,7 @@ def main():
     submit.add_argument("commit")
     submit.add_argument("--expires-in-hours", type=int, default=8)
     submit.add_argument("--key")
-    submit.add_argument("--profile", choices=("local-preview", "jenkins-kind", "github-actions-kind"), default="local-preview")
+    submit.add_argument("--profile", choices=("local-preview", "jenkins-kind", "github-actions-kind", "jenkins-eks"), default="local-preview")
     status = commands.add_parser("status")
     status.add_argument("run_id", type=UUID)
     deploy = commands.add_parser("deploy-local")
@@ -78,12 +78,18 @@ def main():
         deploy_kind.add_argument("--image-repository", required=True)
         if name == "deploy-kind-github-actions":
             deploy_kind.add_argument("--image-pull-secret", help="Existing registry pull secret in the target namespace.")
-    for name in ("worker-jenkins-kind", "worker-github-actions-kind"):
+    for name in ("worker-jenkins-kind", "worker-github-actions-kind", "worker-jenkins-eks"):
         preview_worker = commands.add_parser(name)
         preview_worker.add_argument("--context", required=True)
         preview_worker.add_argument("--namespace", required=True)
-        preview_worker.add_argument("--image-repository", help="Approved image repository for legacy Jenkins runs.")
+        preview_worker.add_argument(
+            "--image-repository", required=name == "worker-jenkins-eks",
+            help="Approved registry image repository." if name == "worker-jenkins-eks"
+            else "Approved image repository for legacy Jenkins runs.",
+        )
         preview_worker.add_argument("--once", action="store_true")
+        if name == "worker-jenkins-eks":
+            preview_worker.add_argument("--bootstrap-run-dir", type=Path, required=True)
         if name == "worker-github-actions-kind":
             preview_worker.add_argument("--image-pull-secret")
     github_report = commands.add_parser("make-github-actions-report")
@@ -198,12 +204,19 @@ def main():
             parser.exit(1)
         return
 
-    if args.command in {"worker-jenkins-kind", "worker-github-actions-kind"}:
+    if args.command in {"worker-jenkins-kind", "worker-github-actions-kind", "worker-jenkins-eks"}:
         from infrapilot.automation import tick_preview, validate_configuration
 
-        github = None
+        github = eks = None
         try:
-            validate_configuration(args.context, args.namespace)
+            if args.command == "worker-jenkins-eks":
+                from infrapilot.jenkins_eks import configuration as eks_configuration
+
+                eks = eks_configuration(
+                    args.bootstrap_run_dir, args.context, args.namespace, args.image_repository,
+                )
+            else:
+                validate_configuration(args.context, args.namespace)
             if args.command == "worker-github-actions-kind":
                 from infrapilot.eks import validate_local_api
                 from infrapilot.github_flow import configuration
@@ -213,7 +226,11 @@ def main():
         except (ValueError, OSError, subprocess.SubprocessError) as error:
             parser.error(str(error))
         while True:
-            tick_preview(args.context, args.namespace, args.image_repository, github=github)
+            try:
+                tick_preview(args.context, args.namespace, args.image_repository, github=github, eks=eks)
+            except (ValueError, OSError, subprocess.SubprocessError) as error:
+                detail = str(error) if isinstance(error, ValueError) else type(error).__name__
+                parser.exit(2, f"Preview worker stopped: {detail}\n")
             if args.once:
                 return
             time.sleep(4)

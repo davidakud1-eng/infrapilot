@@ -1,4 +1,4 @@
-"""Advance explicitly opted-in CI previews on kind."""
+"""Advance explicitly opted-in CI previews."""
 
 import os
 import re
@@ -13,7 +13,7 @@ from infrapilot.eks import deploy_eks, recover_eks
 from infrapilot.evidence import IMAGE_REF
 from infrapilot.jenkins_flow import advance_jenkins
 from infrapilot.preflight import validate_target
-from infrapilot.preview import validate_context
+from infrapilot.preview import namespace_uid, validate_context
 from infrapilot.worker import run_once
 
 TERMINAL_STAGES = ("ready", "blocked", "cancelled", "build_failed", "needs_review", "deployment_failed")
@@ -24,15 +24,21 @@ def validate_configuration(context, namespace):
     validate_target(context, namespace)
 
 
-def tick_preview(context, namespace, image_repository, *, github=None):
+def tick_preview(context, namespace, image_repository, *, github=None, eks=None):
     config = {"context": context, "namespace": namespace, "image_repository": image_repository}
     profile = "jenkins-kind" if github is None else "github-actions-kind"
     if github is not None:
         config.update(github)
+    if eks is not None:
+        profile = "jenkins-eks"
+        config.update(eks)
+        if namespace_uid(context, namespace) != config["namespace_uid"]:
+            raise ValueError("The EKS namespace identity changed. Review the worker target.")
+    lock_key = {"jenkins-kind": 1, "github-actions-kind": 2, "jenkins-eks": 3}[profile]
     with connect() as conn:
         # A distinct lock from the per-run deploy/recovery lock.
         if not conn.execute(
-            "SELECT pg_try_advisory_lock(117649, %s) AS acquired", (1 if github is None else 2,),
+            "SELECT pg_try_advisory_lock(117649, %s) AS acquired", (lock_key,),
         ).fetchone()["acquired"]:
             return
         conn.commit()
@@ -72,23 +78,25 @@ def tick_preview(context, namespace, image_repository, *, github=None):
 
         checkpoint(previous)
         try:
-            result = advance_preview(run, config, previous, checkpoint, github=github is not None)
+            result = advance_preview(run, config, previous, checkpoint, github=github is not None, kind_ci=eks is None)
         except (ValueError, OSError, subprocess.SubprocessError) as error:
             detail = str(error) if isinstance(error, ValueError) else type(error).__name__
             result = {"stage": "needs_review", "detail": detail}
         checkpoint(result)
 
 
-def advance_preview(run, config, previous, checkpoint, *, github):
+def advance_preview(run, config, previous, checkpoint, *, github, kind_ci=True):
     run_id = run["id"]
     context, namespace = config["context"], config["namespace"]
+    if not kind_ci and run["request"]["repository"] != config["jenkins_repository"]:
+        raise ValueError("The request repository does not match the approved EKS Jenkins job.")
     status = run["deployment_status"]
     if status == "ready":
         return {"stage": "ready"}
     if status == "failed":
         return {"stage": "deployment_failed"}
     if status == "deploying":
-        recover_eks(run_id, context, namespace, kind_ci=True)
+        recover_eks(run_id, context, namespace, kind_ci=kind_ci)
         return {"stage": "ready"}
 
     deploy_options = {}
@@ -120,13 +128,17 @@ def advance_preview(run, config, previous, checkpoint, *, github):
             deploy_options = {"port": project["port"], "health_path": project["health_path"]}
         elif not image_repository:
             raise ValueError("Provide --image-repository for a legacy Jenkins request.")
+        if not kind_ci:
+            deploy_options.update(
+                approved_jenkins_job=config["jenkins_job"], expected_namespace_uid=config["namespace_uid"],
+            )
         result = advance_jenkins(run_id, catalog_job=project is not None)
     if result["stage"] not in {"eligible", "deploying"}:
         return result
 
     checkpoint({"stage": "deploying"})
     try:
-        deploy_eks(run_id, context, namespace, image_repository, kind_ci=True, **deploy_options)
+        deploy_eks(run_id, context, namespace, image_repository, kind_ci=kind_ci, **deploy_options)
     except (ValueError, OSError, subprocess.SubprocessError):
         with connect() as conn:
             row = conn.execute(

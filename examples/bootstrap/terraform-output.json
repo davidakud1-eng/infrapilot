@@ -1,0 +1,21 @@
+{
+  "schema_version": 1,
+  "aws_region": "us-east-2",
+  "hosts": {
+    "jenkins_controller": {
+      "public_ip": "198.51.100.11",
+      "private_ip": "10.20.1.11"
+    },
+    "build_agent": {
+      "public_ip": "198.51.100.12",
+      "private_ip": "10.20.1.12"
+    },
+    "platform_ops": {
+      "public_ip": "198.51.100.13",
+      "private_ip": "10.20.2.13"
+    }
+  },
+  "eks": {
+    "cluster_name": "dp-eks-demo"
+  }
+}

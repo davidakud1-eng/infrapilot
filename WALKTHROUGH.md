@@ -339,3 +339,17 @@ The Helm release uses the catalog port and health path. Recovery reads
 the original health path from the stored deployment target. The hosted
 acceptance flow checks both applications in Chromium, ends one preview,
 and verifies that the remaining project still responds.
+
+## Terraform-to-Ansible bootstrap handoff
+
+The Terraform output packages six host addresses and the optional EKS
+cluster name with an explicit schema version. The CLI validates that version,
+requires all expected addresses, and rejects duplicate or unusable addresses.
+An EKS workflow can require a cluster using `--require-eks`.
+
+The result contains the variables already referenced by the DP Ansible
+inventory. The same JSON works with the developer inventory, which selects
+public SSH addresses, and with the Platform Operations inventory, which
+selects private addresses. Ansible still reads the existing inventory and
+roles. When EKS is disabled, the emitted flag stays false and no stale
+cluster name is emitted.

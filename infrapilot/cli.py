@@ -98,7 +98,27 @@ def main():
     github_fetch.add_argument("run_id", type=UUID)
     github_fetch.add_argument("github_run_id", type=int)
     github_fetch.add_argument("--archive", type=Path)
+    bootstrap = commands.add_parser(
+        "bootstrap-inventory", help="Generate Ansible extra vars from a saved Terraform bootstrap output.",
+    )
+    bootstrap.add_argument("terraform_output", type=Path)
+    bootstrap.add_argument("--out", type=Path, help="Write a new UTF-8 JSON file instead of printing.")
+    bootstrap.add_argument("--require-eks", action="store_true", help="Reject output for an infrastructure-only plan.")
     args = parser.parse_args()
+
+    if args.command == "bootstrap-inventory":
+        from infrapilot.bootstrap_inventory import render_inventory_vars
+
+        try:
+            variables = render_inventory_vars(args.terraform_output, require_eks=args.require_eks)
+            if args.out is None:
+                print(variables, end="")
+            else:
+                with args.out.open("x", encoding="utf-8") as output:
+                    output.write(variables)
+        except (ValueError, OSError) as error:
+            parser.exit(2, f"Could not generate Ansible variables: {error}\n")
+        return
 
     if args.command == "fetch-github-actions-build":
         from infrapilot.evidence import record_evidence

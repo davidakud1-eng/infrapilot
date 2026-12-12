@@ -533,3 +533,57 @@ registry in a disposable environment. It selects the DP project in the
 browser and checks that the original Jenkins queue receipt survives a worker
 restart. Older CLI requests that supply a repository continue to use the
 worker's original single-job settings.
+
+## Prepare Ansible inventory from Terraform outputs
+
+InfraPilot can turn the DP platform's saved Terraform output into the
+variables used by the existing `dp-ansible` inventories. The generated
+variables override the historical host addresses in `group_vars/all/hosts.yml`.
+The inventory keeps its existing groups, SSH mode, roles and vault setup.
+
+Try the handoff offline from the InfraPilot repository:
+
+```sh
+infrapilot bootstrap-inventory examples/bootstrap/terraform-output.json --out inventory-vars.json --require-eks
+python -m unittest discover -s tests
+```
+
+The fixture uses documentation addresses. This command reads JSON and writes
+a new file. It can also print JSON if you omit `--out`. To run the command
+again, choose a new output filename. The CLI preserves an existing file.
+
+A companion change to `dp-platform-infra` adds the named root output
+`infrapilot_bootstrap`. It requires a reviewed state update before that
+output is available in existing Terraform state. Once the output is present,
+an authorized operator can export **only that output** from the Terraform
+repository and generate variables from it:
+
+```sh
+terraform output -json infrapilot_bootstrap > /absolute/path/bootstrap-output.json
+infrapilot bootstrap-inventory /absolute/path/bootstrap-output.json \
+  --out /absolute/path/inventory-vars.json --require-eks
+```
+
+Use WSL or another shell on the Ansible control node for the export and
+the inventory checks. From the `dp-ansible` repository, check how the playbook
+selects the hosts:
+
+```sh
+ansible-playbook --list-hosts -i inventory/hosts-dev.yml playbooks/site.yml \
+  --extra-vars @/absolute/path/inventory-vars.json
+```
+
+Use your existing vault settings if required by the playbook. For a later
+authorized configuration run, the same extra-vars file is used with
+`site.yml`. The production inventory connects to private addresses and
+expects the playbook to run on the Platform Operations server.
+
+The optional EKS entry enables the existing EKS roles and supplies the
+cluster name and region to the load balancer controller role. Use
+`--require-eks` for the EKS bootstrap path. If Terraform has EKS disabled,
+omit the flag for an infrastructure-only handoff and the generated variables
+will keep the EKS roles disabled.
+
+The handoff validates the data shape. Live SSH access, EKS connectivity,
+Jenkins readiness, and execution of Terraform or Ansible from the InfraPilot
+worker belong to the following bootstrap stages.

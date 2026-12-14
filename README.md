@@ -772,3 +772,12 @@ generated component. The form records the references locally. Verify the
 Terraform outputs and the Ansible playbook contract before bootstrap.
 For an existing Terraform source, its AWS region, state, and compute
 settings are read from that checkout when you run Terraform.
+
+Use **GitHub publishing review** on the onboarding page to review repo
+destinations independently of bundle export. Sign in with `gh auth login`
+in the environment that runs the API. The review uses read-only GitHub
+requests to check the account, visible repo name conflicts, pinned
+source files, and the proposed Jenkinsfile pull request on `main`.
+A name that is unavailable to your connection can still belong to a
+private repo. Organization policy and branch rules govern whether the
+proposed changes can be published. This screen prepares a review.

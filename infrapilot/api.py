@@ -11,6 +11,7 @@ from pydantic import BaseModel, ConfigDict, Field
 
 from infrapilot import catalog
 from infrapilot.db import connect
+from infrapilot.github_onboarding import GitHubReviewRequest, review
 from infrapilot.onboarding import OnboardingRequest, bundle
 from infrapilot.preview_access import NO_CACHE, read_preview
 
@@ -57,11 +58,26 @@ def onboarding_page():
     return FileResponse(DASHBOARD / "onboarding.html", media_type="text/html")
 
 
+def validate_onboarding_origin(request: Request):
+    validate_browser_origin(request, required=True)
+    if request.client is None or request.client.host not in {"127.0.0.1", "::1"}:
+        raise HTTPException(403, "Open onboarding from the local InfraPilot host.")
+
+
+@app.post("/onboarding/github-review")
+def onboarding_github_review(request: GitHubReviewRequest, http_request: Request, response: Response):
+    validate_onboarding_origin(http_request)
+    try:
+        result = review(request)
+    except ValueError as error:
+        raise HTTPException(503, str(error)) from error
+    response.headers["Cache-Control"] = "no-store"
+    return result
+
+
 @app.post("/onboarding/bundle")
 def onboarding_bundle(request: OnboardingRequest, http_request: Request):
-    validate_browser_origin(http_request, required=True)
-    if http_request.client is None or http_request.client.host not in {"127.0.0.1", "::1"}:
-        raise HTTPException(403, "Open onboarding from the local InfraPilot host.")
+    validate_onboarding_origin(http_request)
     try:
         content = bundle(request)
     except ValueError as error:

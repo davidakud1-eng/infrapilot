@@ -97,6 +97,18 @@
         <button id="generate" type="submit">Download bundle</button>
       </div>
       <p id="onboarding-status" role="status"></p>
+
+      <h2>GitHub publishing review</h2>
+      <p>Check the selected sources and proposed GitHub destinations using your GitHub CLI connection.</p>
+      <div id="github-destinations">
+        <div class="create-fields">
+          <div><label for="github_owner">Destination account or organization</label><input id="github_owner" name="github_owner" maxlength="39" placeholder="company" autocomplete="off"></div>
+          <div><label for="github_visibility">Visibility for new repositories</label><select id="github_visibility" name="github_visibility"><option value="private">Private</option><option value="public">Public</option></select></div>
+        </div>
+      </div>
+      <button id="review-github" type="button">Review on GitHub</button>
+      <p id="github-review-status" role="status"></p>
+      <div id="github-review-result"></div>
     </form>
   </main>
 </body>

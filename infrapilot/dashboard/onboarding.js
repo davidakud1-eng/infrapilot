@@ -2,6 +2,16 @@ const form = document.querySelector("#onboarding-form");
 const artifactMode = form.elements.artifact_mode;
 const status = document.querySelector("#onboarding-status");
 const button = document.querySelector("#generate");
+const formatHelp = {
+  name: "Use a lowercase name such as payments-api.",
+  repository: "Use owner/repository, for example davidakud1-eng/dp-mywebapp.",
+  environment: "Use a lowercase name such as preview.",
+  state_bucket: "Use the S3 bucket name with lowercase letters, digits, or hyphens.",
+  key_pair: "Use the EC2 key pair name without spaces.",
+  ami_id: "Use an AMI ID such as ami-028ba4d4ccb4b7b72.",
+  dockerhub_repository: "Use a lowercase namespace/image name.",
+  repository_url: "Use the HTTPS URL of the Artifactory Maven repository.",
+};
 
 function updateArtifactFields() {
   const enabled = artifactMode.value === "artifactory";
@@ -16,8 +26,22 @@ function updateArtifactFields() {
 artifactMode.addEventListener("change", updateArtifactFields);
 updateArtifactFields();
 
+function validationMessage(error) {
+  const field = error.loc.at(-1);
+  const inputName = {repository_url: "artifact_url", username: "artifact_user"}[field] ?? field;
+  const input = form.elements.namedItem(inputName);
+  const label = input?.labels?.[0]?.textContent ?? "Project settings";
+  const message = error.type === "string_pattern_mismatch"
+    ? (formatHelp[field] ?? "Check the format and remove any spaces inside the value.")
+    : error.msg.replace(/^Value error, /, "");
+  return `${label} — ${message.replace(/\.$/, "")}.`;
+}
+
 form.addEventListener("submit", async (event) => {
   event.preventDefault();
+  for (const input of form.querySelectorAll("input")) {
+    input.value = input.value.trim();
+  }
   const {artifact_mode, artifact_url, artifact_user, ...settings} = Object.fromEntries(new FormData(form));
   settings.duration = Number(settings.duration);
   if (artifact_mode === "artifactory") {
@@ -33,7 +57,7 @@ form.addEventListener("submit", async (event) => {
     if (!response.ok) {
       const {detail} = await response.json();
       const description = Array.isArray(detail)
-        ? detail.map((error) => `${error.loc.slice(1).join(" / ")} ${error.msg}`).join(". ")
+        ? detail.map(validationMessage).join(" ")
         : detail;
       throw new Error(description || "Could not generate the bundle.");
     }

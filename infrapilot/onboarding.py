@@ -26,7 +26,7 @@ TEMPLATE = Path(__file__).with_name("onboarding_templates")
 
 
 class Artifactory(BaseModel):
-    model_config = ConfigDict(extra="forbid", strict=True)
+    model_config = ConfigDict(extra="forbid", strict=True, str_strip_whitespace=True)
 
     repository_url: str = Field(max_length=300, pattern=r"^https://[a-zA-Z0-9.-]+(?::[0-9]+)?/(?:[a-zA-Z0-9_.-]+/)*[a-zA-Z0-9_.-]+$")
     username: str = Field(max_length=80, pattern=NAME)
@@ -40,7 +40,7 @@ class Artifactory(BaseModel):
 
 
 class OnboardingRequest(BaseModel):
-    model_config = ConfigDict(extra="forbid", strict=True)
+    model_config = ConfigDict(extra="forbid", strict=True, str_strip_whitespace=True)
 
     name: str = Field(max_length=24, pattern=SLUG)
     repository: str = Field(max_length=181, pattern=r"^[a-zA-Z0-9_-]+/[a-zA-Z0-9][a-zA-Z0-9_.-]*$")

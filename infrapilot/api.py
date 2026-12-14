@@ -11,6 +11,7 @@ from pydantic import BaseModel, ConfigDict, Field
 
 from infrapilot import catalog
 from infrapilot.db import connect
+from infrapilot.onboarding import OnboardingRequest, bundle
 from infrapilot.preview_access import NO_CACHE, read_preview
 
 app = FastAPI(title="InfraPilot")
@@ -49,6 +50,27 @@ def validate_browser_origin(request: Request, *, required=False):
             allowed = False
         if not allowed:
             raise HTTPException(403, "Open InfraPilot from a local browser address.")
+
+
+@app.get("/onboarding", include_in_schema=False)
+def onboarding_page():
+    return FileResponse(DASHBOARD / "onboarding.html", media_type="text/html")
+
+
+@app.post("/onboarding/bundle")
+def onboarding_bundle(request: OnboardingRequest, http_request: Request):
+    validate_browser_origin(http_request, required=True)
+    if http_request.client is None or http_request.client.host not in {"127.0.0.1", "::1"}:
+        raise HTTPException(403, "Open onboarding from the local InfraPilot host.")
+    try:
+        content = bundle(request)
+    except ValueError as error:
+        raise HTTPException(503, str(error)) from error
+    filename = f"{request.name}-{request.environment}-onboarding.zip"
+    return Response(content, media_type="application/zip", headers={
+        "Content-Disposition": f'attachment; filename="{filename}"',
+        "Cache-Control": "no-store",
+    })
 
 
 @app.get("/projects")

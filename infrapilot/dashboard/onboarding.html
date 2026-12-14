@@ -1,0 +1,68 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>Set up a project · InfraPilot</title>
+  <link rel="stylesheet" href="/dashboard/assets/dashboard.css">
+  <script defer src="/dashboard/assets/onboarding.js"></script>
+</head>
+<body>
+  <header class="top"><div class="wrap brand"><span class="mark" aria-hidden="true">IP</span> InfraPilot</div></header>
+  <main class="wrap">
+    <div class="page-head">
+      <div><h1>Set up a project</h1><p>Generate Terraform, Ansible, and a Jenkinsfile for Spring Boot on EKS.</p></div>
+      <a href="/dashboard">Preview runs</a>
+    </div>
+    <form id="onboarding-form" class="panel create-panel">
+      <h2>Application</h2>
+      <div class="create-fields">
+        <div><label for="name">Project name</label><input id="name" name="name" required maxlength="24" placeholder="payments-api"></div>
+        <div><label for="repository">GitHub repository (owner/name)</label><input id="repository" name="repository" required maxlength="181" placeholder="company/payments-api"></div>
+        <div><label for="environment">Environment name</label><input id="environment" name="environment" required maxlength="20" value="preview"></div>
+        <div><label for="duration">Default preview duration (hours)</label><input id="duration" name="duration" type="number" min="1" max="24" value="4" required></div>
+      </div>
+      <p>Preset app settings use port 8080 and <code>/actuator/health</code> on the <code>main</code> branch.</p>
+
+      <h2>Platform</h2>
+      <div class="create-fields">
+        <div><label for="region">AWS region</label><select id="region" name="region"><option value="us-east-2">US East (Ohio)</option></select></div>
+        <div><label for="state_bucket">Existing S3 state bucket</label><input id="state_bucket" name="state_bucket" required maxlength="63"></div>
+        <div><label for="admin_cidr">Bootstrap workstation IPv4 CIDR</label><input id="admin_cidr" name="admin_cidr" required placeholder="203.0.113.42/32"></div>
+        <div><label for="key_pair">Existing EC2 key pair name</label><input id="key_pair" name="key_pair" required maxlength="100"></div>
+      </div>
+
+      <details>
+        <summary>Compute settings</summary>
+        <div class="create-fields">
+          <div><label for="ami_id">Amazon Linux 2023 AMI ID</label><input id="ami_id" name="ami_id" required value="ami-028ba4d4ccb4b7b72" maxlength="21"></div>
+          <div><label for="host_type">Jenkins controller and build agent</label><select id="host_type" name="host_type"><option>t3.medium</option><option>t3.large</option><option>t3.xlarge</option></select></div>
+          <div><label for="ops_type">Platform Ops instance</label><select id="ops_type" name="ops_type"><option>t3.medium</option><option selected>t3.large</option><option>t3.xlarge</option></select></div>
+        </div>
+        <p>EC2 root disks use the template’s 30 GiB setting. EKS uses the template’s managed node group.</p>
+      </details>
+
+      <h2>Build and registry</h2>
+      <div class="create-fields">
+        <div><label for="dockerhub_repository">Docker Hub image repository</label><input id="dockerhub_repository" name="dockerhub_repository" required placeholder="company/payments-api"></div>
+        <div><label for="dockerhub_username">Docker Hub login username</label><input id="dockerhub_username" name="dockerhub_username" required></div>
+        <div><label for="sonar_project">SonarCloud project key</label><input id="sonar_project" name="sonar_project" required></div>
+        <div><label for="sonar_organization">SonarCloud organization</label><input id="sonar_organization" name="sonar_organization" required></div>
+        <div><label for="snyk_organization">Snyk organization</label><input id="snyk_organization" name="snyk_organization" required></div>
+      </div>
+      <p>Jenkins uses credentials configured on the controller. Artifactory publishes the Maven artifact and Docker Hub stores the deployable image.</p>
+
+      <h2>Maven artifacts</h2>
+      <div class="create-fields">
+        <div><label for="artifact_mode">Artifact destination</label><select id="artifact_mode" name="artifact_mode"><option value="none">Skip Maven publishing</option><option value="artifactory">Existing Artifactory repository</option></select></div>
+        <div data-artifactory hidden><label for="artifact_url">Artifactory HTTPS repository URL</label><input id="artifact_url" name="artifact_url" type="url" disabled></div>
+        <div data-artifactory hidden><label for="artifact_user">Artifactory username</label><input id="artifact_user" name="artifact_user" value="dp-jenkins" disabled></div>
+      </div>
+      <div class="create-actions">
+        <button id="generate" type="submit">Download bundle</button>
+        <p id="onboarding-status" role="status"></p>
+      </div>
+    </form>
+  </main>
+</body>
+</html>

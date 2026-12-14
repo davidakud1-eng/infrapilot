@@ -736,3 +736,29 @@ assigned build, and deploys the approved digest with Helm. It verifies
 rollout, the live image and application health. Keep the worker running
 to process expiry and cleanup. The dashboard displays progress for the
 run. Submit EKS requests from the CLI for this version.
+
+## Generate a Spring Boot onboarding bundle
+
+The dashboard's **Set up a project** form exports a ZIP for the
+Spring Boot, Jenkins and EKS preset. It uses an existing Docker Hub
+repository. An existing HTTPS Artifactory Maven repository is optional.
+Artifactory uses the `artifactory-token` Jenkins credential configured
+through Vault. The ZIP contains Terraform, Ansible, a proposed app
+Jenkinsfile, and the project settings needed to continue.
+
+Before launching the API, set `INFRAPILOT_ONBOARDING_TEMPLATES` to an
+absolute directory with local Git checkouts of `dp-platform-infra`,
+`dp-ansible`, and `dp-mywebapp`. Fetch the pinned template revisions in
+`infrapilot/onboarding.py`. The generator reads those exact Git revisions
+and excludes the template Vault. It can serve ZIPs from the local API
+without querying GitHub or AWS. The app repo's checkout is a source
+template. The generated pipeline targets the app entered in the form.
+
+The first preset inherits the Ohio region, two availability zones,
+network and managed node-group defaults from the DP platform.
+The operator supplies a state bucket in that region, an EC2 key pair,
+and a restricted administration CIDR. The ZIP README describes the
+encrypted Vault and runtime configuration required to bootstrap and
+queue the preview. Review the generated files and Terraform plan.
+GitHub publishing, additional presets, and a live AWS acceptance run
+are follow-up work.

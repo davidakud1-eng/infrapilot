@@ -762,3 +762,13 @@ encrypted Vault and runtime configuration required to bootstrap and
 queue the preview. Review the generated files and Terraform plan.
 GitHub publishing, additional presets, and a live AWS acceptance run
 are follow-up work.
+
+Choose **Use existing repository** independently for Terraform and Ansible
+to reference a GitHub repo at a full commit SHA and a repository-relative
+root directory. An existing Ansible source also needs its configured
+Jenkins job name. The export records existing sources in `project.json`
+and adds checkout instructions, while including a directory for each
+generated component. The form records the references locally. Verify the
+Terraform outputs and the Ansible playbook contract before bootstrap.
+For an existing Terraform source, its AWS region, state, and compute
+settings are read from that checkout when you run Terraform.

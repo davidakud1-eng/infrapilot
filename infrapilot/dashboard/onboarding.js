@@ -2,6 +2,14 @@ const form = document.querySelector("#onboarding-form");
 const artifactMode = form.elements.artifact_mode;
 const status = document.querySelector("#onboarding-status");
 const button = document.querySelector("#generate");
+const terraformMode = form.elements.terraform_mode;
+const ansibleMode = form.elements.ansible_mode;
+const sourceFields = {
+  terraform: document.querySelector("#existing-terraform-fields"),
+  ansible: document.querySelector("#existing-ansible-fields"),
+};
+const terraformSettings = document.querySelector("#generated-terraform-fields");
+const ansibleSettings = document.querySelector("#generated-ansible-fields");
 const formatHelp = {
   name: "Use a lowercase name such as payments-api.",
   repository: "Use owner/repository, for example davidakud1-eng/dp-mywebapp.",
@@ -23,12 +31,27 @@ function updateArtifactFields() {
   }
 }
 
+function updateSourceFields() {
+  const useExistingTerraform = terraformMode.value === "existing";
+  const useExistingAnsible = ansibleMode.value === "existing";
+  sourceFields.terraform.hidden = sourceFields.terraform.disabled = !useExistingTerraform;
+  sourceFields.ansible.hidden = sourceFields.ansible.disabled = !useExistingAnsible;
+  terraformSettings.hidden = terraformSettings.disabled = useExistingTerraform;
+  ansibleSettings.hidden = form.elements.dockerhub_username.disabled = useExistingAnsible;
+}
+
+terraformMode.addEventListener("change", updateSourceFields);
+ansibleMode.addEventListener("change", updateSourceFields);
+updateSourceFields();
+
 artifactMode.addEventListener("change", updateArtifactFields);
 updateArtifactFields();
 
 function validationMessage(error) {
   const field = error.loc.at(-1);
-  const inputName = {repository_url: "artifact_url", username: "artifact_user"}[field] ?? field;
+  const source = {existing_terraform: "terraform", existing_ansible: "ansible"}[error.loc[1]];
+  const inputName = source ? `${source}_${field}`
+    : ({repository_url: "artifact_url", username: "artifact_user"}[field] ?? field);
   const input = form.elements.namedItem(inputName);
   const label = input?.labels?.[0]?.textContent ?? "Project settings";
   const message = error.type === "string_pattern_mismatch"
@@ -42,7 +65,22 @@ form.addEventListener("submit", async (event) => {
   for (const input of form.querySelectorAll("input")) {
     input.value = input.value.trim();
   }
-  const {artifact_mode, artifact_url, artifact_user, ...settings} = Object.fromEntries(new FormData(form));
+  const {
+    artifact_mode, artifact_url, artifact_user, terraform_mode, ansible_mode,
+    terraform_repository, terraform_commit, terraform_directory,
+    ansible_repository, ansible_commit, ansible_directory, ansible_jenkins_job, ...settings
+  } = Object.fromEntries(new FormData(form));
+  if (terraform_mode === "existing") {
+    settings.existing_terraform = {
+      repository: terraform_repository, commit: terraform_commit.toLowerCase(), directory: terraform_directory,
+    };
+  }
+  if (ansible_mode === "existing") {
+    settings.existing_ansible = {
+      repository: ansible_repository, commit: ansible_commit.toLowerCase(),
+      directory: ansible_directory, jenkins_job: ansible_jenkins_job,
+    };
+  }
   settings.duration = Number(settings.duration);
   if (artifact_mode === "artifactory") {
     settings.artifactory = {repository_url: artifact_url, username: artifact_user};

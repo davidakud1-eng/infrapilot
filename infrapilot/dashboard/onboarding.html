@@ -11,7 +11,7 @@
   <header class="top"><div class="wrap brand"><span class="mark" aria-hidden="true">IP</span> InfraPilot</div></header>
   <main class="wrap">
     <div class="page-head">
-      <div><h1>Set up a project</h1><p>Generate Terraform, Ansible, and a Jenkinsfile for Spring Boot on EKS.</p></div>
+      <div><h1>Set up a project</h1><p>Choose platform sources and download an onboarding bundle for Spring Boot on EKS.</p></div>
       <a href="/dashboard">Preview runs</a>
     </div>
     <form id="onboarding-form" class="panel create-panel">
@@ -24,28 +24,63 @@
       </div>
       <p>Preset app settings use port 8080 and <code>/actuator/health</code> on the <code>main</code> branch.</p>
 
-      <h2>Platform</h2>
+      <h2>Platform sources</h2>
       <div class="create-fields">
-        <div><label for="region">AWS region</label><select id="region" name="region"><option value="us-east-2">US East (Ohio)</option></select></div>
-        <div><label for="state_bucket">Existing S3 state bucket</label><input id="state_bucket" name="state_bucket" required maxlength="63"></div>
-        <div><label for="admin_cidr">Bootstrap workstation IPv4 CIDR</label><input id="admin_cidr" name="admin_cidr" required placeholder="203.0.113.42/32"></div>
-        <div><label for="key_pair">Existing EC2 key pair name</label><input id="key_pair" name="key_pair" required maxlength="100"></div>
+        <div><label for="terraform_mode">Terraform</label><select id="terraform_mode" name="terraform_mode">
+          <option value="generate">Generate new</option>
+          <option value="existing">Use existing repository</option>
+        </select></div>
+        <div><label for="ansible_mode">Ansible</label><select id="ansible_mode" name="ansible_mode">
+          <option value="generate">Generate new</option>
+          <option value="existing">Use existing repository</option>
+        </select></div>
       </div>
 
-      <details>
-        <summary>Compute settings</summary>
+      <fieldset id="existing-terraform-fields" hidden disabled>
+        <legend>Existing Terraform repository</legend>
         <div class="create-fields">
-          <div><label for="ami_id">Amazon Linux 2023 AMI ID</label><input id="ami_id" name="ami_id" required value="ami-028ba4d4ccb4b7b72" maxlength="21"></div>
-          <div><label for="host_type">Jenkins controller and build agent</label><select id="host_type" name="host_type"><option>t3.medium</option><option>t3.large</option><option>t3.xlarge</option></select></div>
-          <div><label for="ops_type">Platform Ops instance</label><select id="ops_type" name="ops_type"><option>t3.medium</option><option selected>t3.large</option><option>t3.xlarge</option></select></div>
+          <div><label for="terraform_repository">Terraform repo (owner/name)</label><input id="terraform_repository" name="terraform_repository" placeholder="company/platform-infra" required maxlength="181"></div>
+          <div><label for="terraform_commit">Terraform commit SHA</label><input id="terraform_commit" name="terraform_commit" required minlength="40" maxlength="40" spellcheck="false"></div>
+          <div><label for="terraform_directory">Terraform root directory</label><input id="terraform_directory" name="terraform_directory" value="." required maxlength="180"></div>
         </div>
-        <p>EC2 root disks use the template’s 30 GiB setting. EKS uses the template’s managed node group.</p>
-      </details>
+        <p>The selected root must support the InfraPilot Terraform outputs.</p>
+      </fieldset>
+
+      <fieldset id="generated-terraform-fields">
+        <legend>Generated Terraform settings</legend>
+        <div class="create-fields">
+          <div><label for="region">AWS region</label><select id="region" name="region"><option value="us-east-2">US East (Ohio)</option></select></div>
+          <div><label for="state_bucket">Existing S3 state bucket</label><input id="state_bucket" name="state_bucket" required maxlength="63"></div>
+          <div><label for="admin_cidr">Bootstrap workstation IPv4 CIDR</label><input id="admin_cidr" name="admin_cidr" required placeholder="203.0.113.42/32"></div>
+          <div><label for="key_pair">Existing EC2 key pair name</label><input id="key_pair" name="key_pair" required maxlength="100"></div>
+        </div>
+
+        <details>
+          <summary>Compute settings</summary>
+          <div class="create-fields">
+            <div><label for="ami_id">Amazon Linux 2023 AMI ID</label><input id="ami_id" name="ami_id" required value="ami-028ba4d4ccb4b7b72" maxlength="21"></div>
+            <div><label for="host_type">Jenkins controller and build agent</label><select id="host_type" name="host_type"><option>t3.medium</option><option>t3.large</option><option>t3.xlarge</option></select></div>
+            <div><label for="ops_type">Platform Ops instance</label><select id="ops_type" name="ops_type"><option>t3.medium</option><option selected>t3.large</option><option>t3.xlarge</option></select></div>
+          </div>
+          <p>EC2 root disks use the template’s 30 GiB setting. EKS uses the template’s managed node group.</p>
+        </details>
+      </fieldset>
+
+      <fieldset id="existing-ansible-fields" hidden disabled>
+        <legend>Existing Ansible repository</legend>
+        <div class="create-fields">
+          <div><label for="ansible_repository">Ansible repo (owner/name)</label><input id="ansible_repository" name="ansible_repository" placeholder="company/platform-config" required maxlength="181"></div>
+          <div><label for="ansible_commit">Ansible commit SHA</label><input id="ansible_commit" name="ansible_commit" required minlength="40" maxlength="40" spellcheck="false"></div>
+          <div><label for="ansible_directory">Ansible root directory</label><input id="ansible_directory" name="ansible_directory" value="." required maxlength="180"></div>
+          <div><label for="ansible_jenkins_job">Jenkins job configured by Ansible</label><input id="ansible_jenkins_job" name="ansible_jenkins_job" placeholder="dp-mywebapp" required maxlength="180"></div>
+        </div>
+        <p>The selected playbook must accept the inventory variables InfraPilot gets from Terraform.</p>
+      </fieldset>
 
       <h2>Build and registry</h2>
       <div class="create-fields">
         <div><label for="dockerhub_repository">Docker Hub image repository</label><input id="dockerhub_repository" name="dockerhub_repository" required placeholder="company/payments-api"></div>
-        <div><label for="dockerhub_username">Docker Hub login username</label><input id="dockerhub_username" name="dockerhub_username" required></div>
+        <div id="generated-ansible-fields"><label for="dockerhub_username">Docker Hub login username</label><input id="dockerhub_username" name="dockerhub_username" required></div>
         <div><label for="sonar_project">SonarCloud project key</label><input id="sonar_project" name="sonar_project" required></div>
         <div><label for="sonar_organization">SonarCloud organization</label><input id="sonar_organization" name="sonar_organization" required></div>
         <div><label for="snyk_organization">Snyk organization</label><input id="snyk_organization" name="snyk_organization" required></div>

@@ -27,7 +27,7 @@ class GitHubOnboardingTest(unittest.TestCase):
             "repos/company/payments-api-ansible": GitHubResponse(404, {}),
             "repos/company/payments-api": GitHubResponse(200, {"permissions": {"push": True}}),
             "repos/company/payments-api/branches/main": GitHubResponse(200, {}),
-            "repos/company/payments-api/contents/Jenkinsfile?ref=main": GitHubResponse(200, {}),
+            "repos/company/payments-api/contents/Jenkinsfile.infrapilot?ref=main": GitHubResponse(200, {}),
         }
         self.get = Mock(side_effect=self.responses.__getitem__)
 

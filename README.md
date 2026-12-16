@@ -746,13 +746,14 @@ Artifactory uses the `artifactory-token` Jenkins credential configured
 through Vault. The ZIP contains Terraform, Ansible, a proposed app
 Jenkinsfile, and the project settings needed to continue.
 
-Before launching the API, set `INFRAPILOT_ONBOARDING_TEMPLATES` to an
-absolute directory with local Git checkouts of `dp-platform-infra`,
-`dp-ansible`, and `dp-mywebapp`. Fetch the pinned template revisions in
-`infrapilot/onboarding.py`. The generator reads those exact Git revisions
-and excludes the template Vault. It can serve ZIPs from the local API
-without querying GitHub or AWS. The app repo's checkout is a source
-template. The generated pipeline targets the app entered in the form.
+Before generating Terraform or Ansible, set `INFRAPILOT_ONBOARDING_TEMPLATES`
+to an absolute directory with local Git checkouts of `dp-platform-infra`
+and `dp-ansible`. Fetch the pinned revisions in `infrapilot/onboarding.py`.
+The generator reads those exact revisions and excludes the template Vault.
+The Jenkinsfile comes from InfraPilot’s bundled application-pipeline
+templates. Its build stages publish the image by digest and archive
+evidence for InfraPilot to deploy. Bundle export runs locally without
+querying GitHub or AWS.
 
 The first preset inherits the Ohio region, two availability zones,
 network and managed node-group defaults from the DP platform.
@@ -781,3 +782,19 @@ source files, and the proposed Jenkinsfile pull request on `main`.
 A name that is unavailable to your connection can still belong to a
 private repo. Organization policy and branch rules govern whether the
 proposed changes can be published. This screen prepares a review.
+
+**Prepare publishing plan** shows the private repository destinations
+and exact diff for the separate `Jenkinsfile.infrapilot`. Confirming the plan
+creates private repositories only for generated components and opens a
+draft app pull request. Generated Ansible points the Jenkins job at the
+new script path. If you reuse Ansible, adopt that script path through
+your existing job configuration. The publish action uses the GitHub CLI
+connection in the API's environment and keeps the app's existing
+`Jenkinsfile` unchanged.
+
+Use disposable private test repositories for the first live check.
+If publishing stops partway, retry the same plan. InfraPilot recognizes
+the repositories and draft branch created by that operation. Re-prepare
+the same settings if the approval expires. Review the draft before
+merging. Provisioning and deployment run through the separate bootstrap
+and worker commands.

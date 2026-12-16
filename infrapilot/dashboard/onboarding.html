@@ -4,8 +4,8 @@
   <meta charset="utf-8">
   <meta name="viewport" content="width=device-width, initial-scale=1">
   <title>Set up a project · InfraPilot</title>
-  <link rel="stylesheet" href="/dashboard/assets/dashboard.css">
-  <script defer src="/dashboard/assets/onboarding.js"></script>
+  <link rel="stylesheet" href="/dashboard/assets/dashboard.css?v=publish-feedback-3">
+  <script defer src="/dashboard/assets/onboarding.js?v=publish-feedback-3"></script>
 </head>
 <body>
   <header class="top"><div class="wrap brand"><span class="mark" aria-hidden="true">IP</span> InfraPilot</div></header>
@@ -109,6 +109,17 @@
       <button id="review-github" type="button">Review on GitHub</button>
       <p id="github-review-status" role="status"></p>
       <div id="github-review-result"></div>
+
+      <h2>Publish on GitHub</h2>
+      <p>Prepare a private publishing plan. The draft pull request adds a separate Jenkinsfile for InfraPilot previews.</p>
+      <button id="prepare-publish" type="button">Prepare publishing plan</button>
+      <p id="publish-status" role="status"></p>
+      <div id="publish-result"></div>
+      <div id="publish-actions" hidden>
+        <button id="confirm-publish" type="button" disabled>Publish private repositories and open draft PR</button>
+        <p id="publish-action-status" role="status"></p>
+        <div id="publish-links"></div>
+      </div>
     </form>
   </main>
 </body>

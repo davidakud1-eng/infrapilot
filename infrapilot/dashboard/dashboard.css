@@ -77,3 +77,28 @@ select { width: 100%; font: inherit; color: inherit; background: #fff; border: 1
 }
 .preview-actions .preview-link { margin-top: 0; }
 .end-preview { color: #8c2828; }
+
+.publish-diff {
+  max-height: 24rem;
+  overflow: auto;
+  background: #f4f6fb;
+  padding: 1rem;
+}
+
+#confirm-publish[data-publish-state="busy"] {
+  background: #e7efff;
+  cursor: wait;
+}
+#confirm-publish[data-publish-state="complete"] {
+  background: #e8f5ed;
+  border-color: #9cc8ad;
+  color: #215a36;
+}
+
+#publish-actions:not([hidden]) {
+  position: sticky;
+  bottom: 0;
+  padding: .65rem 0;
+  background: var(--paper, #fff);
+}
+#publish-action-status:empty { display: none; }

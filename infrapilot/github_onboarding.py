@@ -10,6 +10,8 @@ from pydantic import BaseModel, ConfigDict, Field, model_validator
 
 from infrapilot.onboarding import ExistingAnsible, ExistingSource, GITHUB_REPOSITORY, SLUG
 
+PIPELINE_PATH = "Jenkinsfile.infrapilot"
+
 
 class GitHubReviewRequest(BaseModel):
     model_config = ConfigDict(extra="forbid", strict=True, str_strip_whitespace=True)
@@ -32,35 +34,48 @@ class GitHubReviewRequest(BaseModel):
 @dataclass(frozen=True)
 class GitHubResponse:
     status: int
-    data: dict
+    data: dict | list
 
 
-def get_from_github(endpoint):
+def request_github(endpoint, method="GET", payload=None):
     command = [
-        "gh", "api", "--hostname", "github.com", "--include", "--method", "GET",
+        "gh", "api", "--hostname", "github.com", "--include", "--method", method,
         "--header", "X-GitHub-Api-Version: 2026-03-10", endpoint,
     ]
+    body = None
+    if payload is not None:
+        command += ["--input", "-"]
+        body = json.dumps(payload)
     try:
-        result = subprocess.run(command, capture_output=True, text=True, encoding="utf-8", timeout=12)
+        result = subprocess.run(
+            command, input=body, capture_output=True, text=True, encoding="utf-8", timeout=15,
+        )
     except FileNotFoundError as error:
         raise ValueError("Install GitHub CLI and sign in with gh auth login on the InfraPilot host.") from error
     except (OSError, UnicodeError, subprocess.TimeoutExpired) as error:
-        raise ValueError("Could not complete the GitHub review. Check the connection and try again.") from error
+        raise ValueError("The GitHub request did not finish. Check the connection and retry the same operation.") from error
 
     raw_headers, _, body = result.stdout.partition("\n\n")
     status = re.match(r"^HTTP/\S+ +([0-9]{3})\b", raw_headers)
     if status is None:
         raise ValueError("Connect GitHub CLI on the InfraPilot host with gh auth login and retry.")
     code = int(status[1])
-    if code != 200:
+    if code not in {200, 201}:
         return GitHubResponse(code, {})
     try:
         metadata = json.loads(body)
     except ValueError as error:
         raise ValueError("GitHub returned unreadable review metadata.") from error
-    if not isinstance(metadata, dict):
+    if not isinstance(metadata, (dict, list)):
         raise ValueError("GitHub returned unexpected review metadata.")
     return GitHubResponse(code, metadata)
+
+
+def get_from_github(endpoint):
+    response = request_github(endpoint)
+    if not isinstance(response.data, dict):
+        raise ValueError("GitHub returned unexpected review metadata.")
+    return response
 
 
 def check(status, detail):
@@ -141,11 +156,11 @@ def application_checks(get, repository):
     branch = get(f"{repo}/branches/main")
     if branch.status != 200:
         return checks + [unavailable(branch, "The main branch required by the preset")]
-    pipeline = get(f"{repo}/contents/Jenkinsfile?ref=main")
+    pipeline = get(f"{repo}/contents/{PIPELINE_PATH}?ref=main")
     if pipeline.status == 200:
-        checks.append(check("review", "A Jenkinsfile already exists on main. Review the proposed diff before replacing it."))
+        checks.append(check("review", "The InfraPilot pipeline file already exists on main. Review the conflict before publishing."))
     elif pipeline.status == 404:
-        checks.append(check("review", "No Jenkinsfile was visible on main. The proposed pull request would add it."))
+        checks.append(check("review", "The proposed pull request adds a separate InfraPilot pipeline on main."))
     else:
         checks.append(unavailable(pipeline, "The Jenkinsfile on main"))
     return checks
@@ -178,7 +193,7 @@ def review(request, get=get_from_github):
             })
     entries.append({
         "component": "Application", "action": "pull_request", "repository": request.repository,
-        "branch": "main", "path": "Jenkinsfile", "checks": application_checks(get, request.repository),
+        "branch": "main", "path": PIPELINE_PATH, "checks": application_checks(get, request.repository),
     })
     owner = request.github_owner if any(entry["action"] == "create" for entry in entries) else None
     return {"login": login, "owner": owner, "owner_checks": owner_access(get, login, owner), "entries": entries}

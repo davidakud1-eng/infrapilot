@@ -6,6 +6,17 @@ const reviewButton = document.querySelector("#review-github");
 const reviewStatus = document.querySelector("#github-review-status");
 const reviewResult = document.querySelector("#github-review-result");
 const githubDestinations = document.querySelector("#github-destinations");
+const prepareButton = document.querySelector("#prepare-publish");
+const publishButton = document.querySelector("#confirm-publish");
+const publishStatus = document.querySelector("#publish-status");
+const publishResult = document.querySelector("#publish-result");
+const publishActions = document.querySelector("#publish-actions");
+const publishActionStatus = document.querySelector("#publish-action-status");
+const publishLabel = publishButton.textContent;
+const prepareLabel = prepareButton.textContent;
+const publishLinks = document.querySelector("#publish-links");
+let confirmedPlan;
+let publishInProgress = false;
 let reviewRevision = 0;
 const terraformMode = form.elements.terraform_mode;
 const ansibleMode = form.elements.ansible_mode;
@@ -166,6 +177,14 @@ form.addEventListener("input", () => {
   reviewRevision++;
   reviewResult.replaceChildren();
   reviewStatus.textContent = "";
+  confirmedPlan = undefined;
+  if (!publishInProgress) {
+    publishResult.replaceChildren();
+    publishLinks.replaceChildren();
+    publishStatus.textContent = "";
+    publishActionStatus.textContent = "";
+    publishActions.hidden = publishButton.disabled = true;
+  }
 });
 
 reviewButton.addEventListener("click", async () => {
@@ -189,5 +208,107 @@ reviewButton.addEventListener("click", async () => {
     if (current === reviewRevision) reviewStatus.textContent = error.message;
   } finally {
     reviewButton.disabled = false;
+  }
+});
+
+function showPublishPlan(plan) {
+  appendText(publishResult, "p", `Publishing as ${plan.login}`);
+  for (const repo of plan.repositories) {
+    const action = plan.existing_repositories.includes(repo)
+      ? "Use private repository already created for this plan" : "Create private repository";
+    appendText(publishResult, "p", `${action} · ${repo}`);
+  }
+  for (const repo of plan.reused) appendText(publishResult, "p", `Reuse existing repository ${repo}`);
+  appendText(publishResult, "p", `Open a draft pull request in ${plan.app} (${plan.app_visibility}) for ${plan.pipeline_path}.`);
+  if (plan.existing_ansible) {
+    appendText(publishResult, "p", `Configure the existing Ansible-managed Jenkins job to use ${plan.pipeline_path} if you adopt it.`);
+  }
+  const diff = appendText(publishResult, "pre", plan.diff);
+  diff.classList.add("publish-diff");
+}
+
+prepareButton.addEventListener("click", async () => {
+  if (!form.reportValidity()) return;
+  const settings = readSettings();
+  const current = ++reviewRevision;
+  const payload = {
+    settings,
+    github_owner: githubDestinations.hidden ? undefined : form.elements.github_owner.value || undefined,
+    visibility: githubDestinations.hidden ? "private" : form.elements.github_visibility.value,
+  };
+  confirmedPlan = undefined;
+  publishActions.hidden = publishButton.disabled = true;
+  prepareButton.disabled = true;
+  prepareButton.textContent = "Preparing publishing plan…";
+  publishButton.textContent = publishLabel;
+  delete publishButton.dataset.publishState;
+  publishResult.replaceChildren();
+  publishLinks.replaceChildren();
+  publishStatus.textContent = "Preparing publishing plan…";
+  publishActionStatus.textContent = "";
+  try {
+    const response = await post("/onboarding/github-publish-preview", payload);
+    const plan = await response.json();
+    if (current === reviewRevision) {
+      confirmedPlan = {...payload, approval: plan.approval};
+      showPublishPlan(plan);
+      publishStatus.textContent = "Review these changes before publishing.";
+      publishActions.hidden = publishButton.disabled = false;
+    }
+  } catch (error) {
+    if (current === reviewRevision) publishStatus.textContent = error.message;
+  } finally {
+    prepareButton.disabled = false;
+    prepareButton.textContent = prepareLabel;
+  }
+});
+
+publishButton.addEventListener("click", async () => {
+  if (publishInProgress) return;
+  if (!confirmedPlan) {
+    publishActionStatus.textContent = "Prepare the publishing plan again before confirming.";
+    return;
+  }
+  const plan = confirmedPlan;
+  publishInProgress = true;
+  prepareButton.disabled = publishButton.disabled = true;
+  publishButton.textContent = "Publishing to GitHub…";
+  publishButton.dataset.publishState = "busy";
+  publishButton.setAttribute("aria-busy", "true");
+  publishActionStatus.textContent = "GitHub is processing the confirmed plan. Keep this tab open.";
+  try {
+    const response = await post("/onboarding/github-publish", plan);
+    const result = await response.json();
+    publishLinks.replaceChildren();
+    for (const [label, href] of [
+      ...result.repositories.map(url => [
+        result.reused_repositories.includes(url) ? "Existing private repository" : "Private repository", url,
+      ]),
+      [result.reused_pull_request ? "Existing pull request" : "Draft pull request", result.pull_request],
+    ]) {
+      const line = document.createElement("p");
+      const link = appendText(line, "a", `${label} · ${href}`);
+      link.href = href;
+      publishLinks.append(line);
+    }
+    confirmedPlan = undefined;
+    const alreadyPublished = result.reused_pull_request
+      && result.reused_repositories.length === result.repositories.length;
+    publishButton.textContent = alreadyPublished ? "Already published" : "Published";
+    publishButton.dataset.publishState = "complete";
+    publishStatus.textContent = "";
+    publishActionStatus.textContent = alreadyPublished
+      ? "This plan was already published. The links below are the existing GitHub results."
+      : "GitHub publishing complete. The links below open the repository and pull request results.";
+  } catch (error) {
+    publishButton.textContent = "Retry publishing";
+    publishButton.dataset.publishState = "error";
+    publishActionStatus.textContent = `${error.message} Check GitHub for partial results before retrying.`;
+    publishActions.hidden = publishButton.disabled = confirmedPlan !== plan;
+    if (confirmedPlan !== plan) publishStatus.textContent = publishActionStatus.textContent;
+  } finally {
+    publishButton.removeAttribute("aria-busy");
+    publishInProgress = false;
+    prepareButton.disabled = false;
   }
 });

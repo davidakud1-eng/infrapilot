@@ -12,6 +12,7 @@ from pydantic import BaseModel, ConfigDict, Field
 from infrapilot import catalog
 from infrapilot.db import connect
 from infrapilot.github_onboarding import GitHubReviewRequest, review
+from infrapilot.github_publish import ConfirmedPublish, PublishRequest, prepare, publish
 from infrapilot.onboarding import OnboardingRequest, bundle
 from infrapilot.preview_access import NO_CACHE, read_preview
 
@@ -55,7 +56,9 @@ def validate_browser_origin(request: Request, *, required=False):
 
 @app.get("/onboarding", include_in_schema=False)
 def onboarding_page():
-    return FileResponse(DASHBOARD / "onboarding.html", media_type="text/html")
+    return FileResponse(
+        DASHBOARD / "onboarding.html", media_type="text/html", headers={"Cache-Control": "no-cache"},
+    )
 
 
 def validate_onboarding_origin(request: Request):
@@ -71,6 +74,28 @@ def onboarding_github_review(request: GitHubReviewRequest, http_request: Request
         result = review(request)
     except ValueError as error:
         raise HTTPException(503, str(error)) from error
+    response.headers["Cache-Control"] = "no-store"
+    return result
+
+
+@app.post("/onboarding/github-publish-preview")
+def onboarding_github_publish_preview(request: PublishRequest, http_request: Request, response: Response):
+    validate_onboarding_origin(http_request)
+    try:
+        result = prepare(request)
+    except ValueError as error:
+        raise HTTPException(409, str(error)) from error
+    response.headers["Cache-Control"] = "no-store"
+    return result
+
+
+@app.post("/onboarding/github-publish")
+def onboarding_github_publish(request: ConfirmedPublish, http_request: Request, response: Response):
+    validate_onboarding_origin(http_request)
+    try:
+        result = publish(request)
+    except ValueError as error:
+        raise HTTPException(409, str(error)) from error
     response.headers["Cache-Control"] = "no-store"
     return result
 

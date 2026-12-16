@@ -197,6 +197,10 @@ def ansible_files(root, request):
     files = snapshot(root, "dp-ansible", ["ansible.cfg", "requirements.yml", "inventory", "playbooks", "roles"])
     # Terraform outputs are required at runtime. Remove the original environment's addresses.
     files.pop("inventory/group_vars/all/hosts.yml")
+    inventory = "inventory/hosts-dev.yml"
+    files[inventory] = re.sub(
+        rb"(?m)^[ \t]+ansible_ssh_private_key_file:[^\r\n]*(?:\r?\n|$)", b"", files[inventory],
+    )
     files[".gitignore"] = b"inventory/group_vars/all/vault.yml\n*.retry\n"
     path = "roles/jenkins/defaults/main.yml"
     defaults = files[path].decode()

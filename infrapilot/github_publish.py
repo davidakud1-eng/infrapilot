@@ -49,6 +49,13 @@ def checked_sha(value):
     return value
 
 
+def published_jenkins_defaults(content):
+    previous = b'jenkins_pipeline_script_path: "Jenkinsfile"'
+    if content.count(previous) != 1:
+        raise ValueError("The Ansible template job script path could not be set.")
+    return content.replace(previous, f'jenkins_pipeline_script_path: "{PIPELINE_PATH}"'.encode())
+
+
 def build_plan(request):
     login = response_data(get_from_github("user"), 200, "Sign in with GitHub CLI before publishing").get("login")
     if not isinstance(login, str) or not login:
@@ -103,10 +110,7 @@ def build_plan(request):
             files["project.json"] = (json.dumps(project, indent=2) + "\n").encode()
             if component == "ansible":
                 path = "roles/jenkins/defaults/main.yml"
-                previous = b'jenkins_pipeline_script_path: "Jenkinsfile"'
-                if files[path].count(previous) != 1:
-                    raise ValueError("The Ansible template job script path could not be set.")
-                files[path] = files[path].replace(previous, f'jenkins_pipeline_script_path: "{PIPELINE_PATH}"'.encode())
+                files[path] = published_jenkins_defaults(files[path])
             repositories[repository] = files
 
     settings_identity = request.model_dump(exclude={"approval"})

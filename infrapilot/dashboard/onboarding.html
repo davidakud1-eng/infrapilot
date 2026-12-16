@@ -4,8 +4,8 @@
   <meta charset="utf-8">
   <meta name="viewport" content="width=device-width, initial-scale=1">
   <title>Set up a project · InfraPilot</title>
-  <link rel="stylesheet" href="/dashboard/assets/dashboard.css?v=publish-feedback-3">
-  <script defer src="/dashboard/assets/onboarding.js?v=publish-feedback-3"></script>
+  <link rel="stylesheet" href="/dashboard/assets/dashboard.css?v=onboarding-validation-1">
+  <script defer src="/dashboard/assets/onboarding.js?v=onboarding-validation-1"></script>
 </head>
 <body>
   <header class="top"><div class="wrap brand"><span class="mark" aria-hidden="true">IP</span> InfraPilot</div></header>
@@ -93,6 +93,18 @@
         <div data-artifactory hidden><label for="artifact_url">Artifactory HTTPS repository URL</label><input id="artifact_url" name="artifact_url" type="url" disabled></div>
         <div data-artifactory hidden><label for="artifact_user">Artifactory username</label><input id="artifact_user" name="artifact_user" value="dp-jenkins" disabled></div>
       </div>
+      <h2>Validate setup</h2>
+      <p>Check the selected files with sample EC2 addresses before bootstrapping.</p>
+      <div class="create-fields">
+        <div><label for="validation_target">Pipeline destination</label><select id="validation_target" name="validation_target">
+          <option value="github">GitHub publication</option>
+          <option value="bundle">Downloaded bundle</option>
+        </select></div>
+      </div>
+      <button id="validate-setup" type="button">Validate setup</button>
+      <p id="validation-status" role="status"></p>
+      <div id="validation-result"></div>
+
       <div class="create-actions">
         <button id="generate" type="submit">Download bundle</button>
       </div>

@@ -2,6 +2,10 @@ const form = document.querySelector("#onboarding-form");
 const artifactMode = form.elements.artifact_mode;
 const status = document.querySelector("#onboarding-status");
 const button = document.querySelector("#generate");
+const validateButton = document.querySelector("#validate-setup");
+const validationStatus = document.querySelector("#validation-status");
+const validationResult = document.querySelector("#validation-result");
+let validationRevision = 0;
 const reviewButton = document.querySelector("#review-github");
 const reviewStatus = document.querySelector("#github-review-status");
 const reviewResult = document.querySelector("#github-review-result");
@@ -84,6 +88,7 @@ function readSettings() {
   }
   const {
     artifact_mode, artifact_url, artifact_user, terraform_mode, ansible_mode, github_owner, github_visibility,
+    validation_target,
     terraform_repository, terraform_commit, terraform_directory,
     ansible_repository, ansible_commit, ansible_directory, ansible_jenkins_job, ...settings
   } = Object.fromEntries(new FormData(form));
@@ -156,6 +161,47 @@ function appendChecks(parent, checks) {
   parent.append(list);
 }
 
+function showValidation(result) {
+  const labels = {passed: "Passed", blocked: "Blocked", needs_checkout: "Local checkout needed"};
+  for (const check of result.checks) {
+    appendText(validationResult, "h3", check.component);
+    appendText(validationResult, "p", `${labels[check.status]} — ${check.detail}`);
+    if (check.sample_hosts) {
+      const list = document.createElement("ul");
+      for (const [host, addresses] of Object.entries(check.sample_hosts.dev)) {
+        const production = check.sample_hosts.prod[host].ansible_host;
+        appendText(list, "li", `${host} · Initial ${addresses.ansible_host} · Platform Ops ${production}`);
+      }
+      validationResult.append(list);
+    }
+  }
+}
+
+validateButton.addEventListener("click", async () => {
+  if (!form.reportValidity()) return;
+  const current = ++validationRevision;
+  const target = form.elements.validation_target.value;
+  validateButton.disabled = true;
+  validateButton.textContent = "Validating setup…";
+  validationResult.replaceChildren();
+  validationStatus.textContent = "Checking the selected files with sample addresses…";
+  try {
+    const response = await post(`/onboarding/validate?target=${encodeURIComponent(target)}`, readSettings());
+    const result = await response.json();
+    if (current === validationRevision) {
+      showValidation(result);
+      validationStatus.textContent = result.checks.every(check => check.status === "passed")
+        ? "Offline setup validation passed."
+        : "Offline validation finished. Review the checks below.";
+    }
+  } catch (error) {
+    if (current === validationRevision) validationStatus.textContent = error.message;
+  } finally {
+    validateButton.disabled = false;
+    validateButton.textContent = "Validate setup";
+  }
+});
+
 function showReview(result) {
   const destination = result.owner ? ` · Destination: ${result.owner}` : "";
   appendText(reviewResult, "p", `GitHub connection: ${result.login}${destination}`);
@@ -174,6 +220,9 @@ function showReview(result) {
 }
 
 form.addEventListener("input", () => {
+  validationRevision++;
+  validationResult.replaceChildren();
+  validationStatus.textContent = "";
   reviewRevision++;
   reviewResult.replaceChildren();
   reviewStatus.textContent = "";

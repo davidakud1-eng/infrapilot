@@ -798,3 +798,17 @@ the repositories and draft branch created by that operation. Re-prepare
 the same settings if the approval expires. Review the draft before
 merging. Provisioning and deployment run through the separate bootstrap
 and worker commands.
+
+**Validate setup** inspects the selected files with sample EC2 addresses
+before bootstrap. Choose **GitHub publication** to check the Jenkins job
+against `Jenkinsfile.infrapilot` or **Downloaded bundle** to check the ZIP’s
+`Jenkinsfile`. The check verifies the Terraform output contract, maps
+fixture addresses through both inventories, and checks the Jenkins job
+repository, script path, and parameters.
+
+For each reused source, put a checkout named after the repo in
+`INFRAPILOT_ONBOARDING_TEMPLATES` with a matching GitHub origin and the
+selected commit available. The validator reads that commit locally. It
+parses source files and does not run Terraform, Ansible, or Jenkins.
+When you run bootstrap with generated Ansible, use your SSH agent or
+provide the actual key path with `--ssh-key-file`.

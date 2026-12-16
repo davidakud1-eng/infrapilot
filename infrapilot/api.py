@@ -15,6 +15,7 @@ from infrapilot.github_onboarding import GitHubReviewRequest, review
 from infrapilot.github_publish import ConfirmedPublish, PublishRequest, prepare, publish
 from infrapilot.onboarding import OnboardingRequest, bundle
 from infrapilot.preview_access import NO_CACHE, read_preview
+from infrapilot.setup_validation import validate_setup
 
 app = FastAPI(title="InfraPilot")
 DASHBOARD = Path(__file__).parent / "dashboard"
@@ -98,6 +99,18 @@ def onboarding_github_publish(request: ConfirmedPublish, http_request: Request, 
         raise HTTPException(409, str(error)) from error
     response.headers["Cache-Control"] = "no-store"
     return result
+
+
+@app.post("/onboarding/validate")
+def onboarding_validate(request: OnboardingRequest, http_request: Request, response: Response,
+                        target: Literal["github", "bundle"] = "github"):
+    validate_onboarding_origin(http_request)
+    try:
+        checks = validate_setup(request, target)
+    except ValueError as error:
+        raise HTTPException(503, str(error)) from error
+    response.headers["Cache-Control"] = "no-store"
+    return {"target": target, "checks": checks}
 
 
 @app.post("/onboarding/bundle")

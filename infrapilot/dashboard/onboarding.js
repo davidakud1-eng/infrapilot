@@ -30,13 +30,35 @@ const sourceFields = {
 };
 const terraformSettings = document.querySelector("#generated-terraform-fields");
 const ansibleSettings = document.querySelector("#generated-ansible-fields");
+const awsRegion = form.elements.region;
+const awsStatus = document.querySelector("#aws-options-status");
+const awsRegions = document.querySelector("#aws-regions");
+const awsZones = document.querySelector("#aws-zones");
+const awsKeyPairs = document.querySelector("#aws-key-pairs");
+let lastRegion = awsRegion.value;
+let awsRevision = 0;
+const computeStatus = document.querySelector("#compute-options-status");
+const computeLists = {
+  first_zone: document.querySelector("#compute-first"),
+  second_zone: document.querySelector("#compute-second"),
+  both_zones: document.querySelector("#compute-both"),
+};
+const exampleInstanceTypes = ["t3.medium", "t3.large", "t3.xlarge", "m6i.large", "m6i.xlarge", "c6i.large"];
+let computeRevision = 0;
+const instanceTypeHelp = "Use an EC2 instance type such as t3.medium or m6i.large.";
 const formatHelp = {
   name: "Use a lowercase name such as payments-api.",
   github_owner: "Enter the GitHub account or organization name.",
   repository: "Use owner/repository, for example davidakud1-eng/dp-mywebapp.",
   environment: "Use a lowercase name such as preview.",
   state_bucket: "Use the S3 bucket name with lowercase letters, digits, or hyphens.",
-  key_pair: "Use the EC2 key pair name without spaces.",
+  region: "Use a region code such as us-east-2.",
+  az_a: "Use a standard Availability Zone such as us-east-2a.",
+  az_b: "Use a standard Availability Zone such as us-east-2b.",
+  host_type: instanceTypeHelp,
+  build_agent_type: instanceTypeHelp,
+  ops_type: instanceTypeHelp,
+  eks_node_type: instanceTypeHelp,
   ami_id: "Use an AMI ID such as ami-028ba4d4ccb4b7b72.",
   dockerhub_repository: "Use a lowercase namespace/image name.",
   repository_url: "Use the HTTPS URL of the Artifactory Maven repository.",
@@ -103,6 +125,7 @@ function readSettings() {
       directory: ansible_directory, jenkins_job: ansible_jenkins_job,
     };
   }
+  if (!settings.ami_id) delete settings.ami_id;
   settings.duration = Number(settings.duration);
   if (artifact_mode === "artifactory") {
     settings.artifactory = {repository_url: artifact_url, username: artifact_user};
@@ -121,6 +144,99 @@ async function post(path, data) {
   }
   return response;
 }
+
+function setAwsSuggestions(list, values) {
+  list.replaceChildren(...values.map(value => new Option(value)));
+}
+
+function resetComputeChoices() {
+  computeRevision++;
+  for (const list of Object.values(computeLists)) setAwsSuggestions(list, exampleInstanceTypes);
+  computeStatus.textContent = "Load AWS offerings for the selected zones, or enter instance types manually.";
+}
+
+function computeLocation() {
+  return new URLSearchParams({
+    region: awsRegion.value.trim(),
+    az_a: form.elements.az_a.value.trim(),
+    az_b: form.elements.az_b.value.trim(),
+  });
+}
+
+async function loadComputeChoices(event) {
+  const button = event.currentTarget;
+  const location = computeLocation();
+  const revision = ++computeRevision;
+  button.disabled = true;
+  computeStatus.textContent = "Reading instance type offerings from AWS…";
+  try {
+    const response = await post(`/onboarding/aws-instance-types?${location}`, {});
+    const options = await response.json();
+    if (revision !== computeRevision || String(location) !== String(computeLocation())) return;
+    for (const [placement, list] of Object.entries(computeLists)) {
+      setAwsSuggestions(list, options[placement]);
+    }
+    computeStatus.textContent = `Found ${options.first_zone.length} types for Jenkins, `
+      + `${options.second_zone.length} for Platform Ops, and ${options.both_zones.length} across both EKS zones.`;
+  } catch (error) {
+    if (revision === computeRevision) computeStatus.textContent = error.message;
+  } finally {
+    button.disabled = false;
+  }
+}
+
+resetComputeChoices();
+for (const zone of [form.elements.az_a, form.elements.az_b]) {
+  zone.addEventListener("change", resetComputeChoices);
+}
+document.querySelector("#load-compute-options").addEventListener("click", loadComputeChoices);
+
+awsRegion.addEventListener("change", () => {
+  if (awsRegion.value.trim() === lastRegion) return;
+  lastRegion = awsRegion.value.trim();
+  awsRevision++;
+  form.elements.az_a.value = "";
+  form.elements.az_b.value = "";
+  form.elements.key_pair.value = "";
+  setAwsSuggestions(awsZones, []);
+  setAwsSuggestions(awsKeyPairs, []);
+  resetComputeChoices();
+  awsStatus.textContent = "Load zones and key pairs for this region, or enter their names.";
+});
+
+async function loadAwsChoices(loadRegions, button) {
+  const region = awsRegion.value.trim();
+  if (!loadRegions && !/^[a-z]{2}-[a-z]+-[0-9]+$/.test(region)) {
+    awsStatus.textContent = "Enter an AWS region code first.";
+    return;
+  }
+  const revision = ++awsRevision;
+  button.disabled = true;
+  awsStatus.textContent = "Reading available choices from AWS…";
+  try {
+    const suffix = loadRegions ? "" : `?region=${encodeURIComponent(region)}`;
+    const choices = await (await post(`/onboarding/aws-options${suffix}`, {})).json();
+    if (revision !== awsRevision || (!loadRegions && region !== awsRegion.value.trim())) return;
+    if (loadRegions) {
+      setAwsSuggestions(awsRegions, choices.regions);
+      awsStatus.textContent = `${choices.regions.length} enabled EC2 regions in AWS account ${choices.account}.`;
+    } else {
+      setAwsSuggestions(awsZones, choices.zones);
+      setAwsSuggestions(awsKeyPairs, choices.key_pairs);
+      const keyStatus = choices.key_pairs.length ? `${choices.key_pairs.length} key pairs` : "no key pairs";
+      awsStatus.textContent = `${region} has ${choices.zones.length} available zones and ${keyStatus}.`;
+    }
+  } catch (error) {
+    if (revision === awsRevision) awsStatus.textContent = error.message;
+  } finally {
+    button.disabled = false;
+  }
+}
+
+document.querySelector("#load-aws-regions").addEventListener("click", event =>
+  loadAwsChoices(true, event.currentTarget));
+document.querySelector("#load-aws-options").addEventListener("click", event =>
+  loadAwsChoices(false, event.currentTarget));
 
 form.addEventListener("submit", async (event) => {
   event.preventDefault();

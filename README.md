@@ -755,14 +755,38 @@ templates. Its build stages publish the image by digest and archive
 evidence for InfraPilot to deploy. Bundle export runs locally without
 querying GitHub or AWS.
 
-The first preset inherits the Ohio region, two availability zones,
-network and managed node-group defaults from the DP platform.
-The operator supplies a state bucket in that region, an EC2 key pair,
-and a restricted administration CIDR. The ZIP README describes the
-encrypted Vault and runtime configuration required to bootstrap and
-queue the preview. Review the generated files and Terraform plan.
-GitHub publishing, additional presets, and a live AWS acceptance run
-are follow-up work.
+The generated Terraform form defaults to Ohio and lets you select a region
+and two standard Availability Zones. **Load AWS regions** shows the enabled
+EC2 regions and account ID using the AWS CLI profile on the InfraPilot host.
+**Load zones and key pairs** reads choices for the entered region. These
+lookups require the AWS CLI and access to STS GetCallerIdentity and the EC2
+DescribeRegions, DescribeAvailabilityZones and DescribeKeyPairs APIs. The
+form also accepts manually entered names without calling AWS. Check that
+the region is permitted for your EKS deployment.
+Supply an existing state bucket and EC2 key pair in the selected region
+and a restricted administration CIDR. Ansible uses the local SSH private
+key path supplied with `bootstrap-apply --ssh-key-file`. The form only
+records the public EC2 key pair name.
+By default, Terraform resolves the region’s Amazon Linux 2023 x86-64 AMI
+from the public Systems Manager parameter at plan time. The Terraform
+identity needs `ssm:GetParameter` for the lookup. An explicit custom AMI ID
+skips the lookup. Review the resolved instance AMI in the saved plan.
+Set instance types independently for the Jenkins controller, build agent,
+Platform Ops, and managed EKS nodes. **Load AWS instance types** uses
+`ec2:DescribeInstanceTypeOfferings` and `ec2:DescribeInstanceTypes` to find
+x86-64 virtualized On-Demand types with EBS root and ENA support. Jenkins
+and its build agent use the first zone, Platform Ops uses the second, and
+the EKS suggestions include types offered in both. AWS offerings describe
+where a type is sold. Capacity and account quota checks happen separately.
+
+Generated Terraform adds TCP 22 ingress on the build-agent and Platform Ops
+security groups, with the Jenkins controller security group as the source.
+Jenkins uses that private SSH connection to launch the agents.
+When using an existing Terraform source, check its effective agent rules
+against the configured Jenkins launcher before bootstrapping.
+
+The ZIP README describes the encrypted Vault and runtime configuration
+required to bootstrap and queue the preview.
 
 Choose **Use existing repository** independently for Terraform and Ansible
 to reference a GitHub repo at a full commit SHA and a repository-relative

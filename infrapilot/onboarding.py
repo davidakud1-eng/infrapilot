@@ -8,7 +8,7 @@ import subprocess
 import tarfile
 from ipaddress import IPv4Network
 from pathlib import Path, PurePosixPath
-from typing import Literal
+from typing import Annotated
 from urllib.parse import urlsplit
 from zipfile import ZIP_DEFLATED, ZipFile
 
@@ -21,7 +21,11 @@ SOURCES = {
 SLUG = r"^[a-z][a-z0-9]*(?:-[a-z0-9]+)*$"
 NAME = r"^[a-zA-Z0-9][a-zA-Z0-9_.-]*$"
 GITHUB_REPOSITORY = r"^[a-zA-Z0-9_-]+/[a-zA-Z0-9][a-zA-Z0-9_.-]*$"
-InstanceType = Literal["t3.medium", "t3.large", "t3.xlarge"]
+AWS_REGION = r"^[a-z]{2}-[a-z]+-[0-9]+$"
+AWS_ZONE = r"^[a-z]{2}-[a-z]+-[0-9]+[a-z]$"
+DEFAULT_REGION = "us-east-2"
+AL2023_PARAMETER = "/aws/service/ami-amazon-linux-latest/al2023-ami-kernel-default-x86_64"
+InstanceType = Annotated[str, Field(max_length=40, pattern=r"^[a-z][a-z0-9-]*\.[a-z0-9][a-z0-9-]*$")]
 TEMPLATE = Path(__file__).with_name("onboarding_templates")
 
 
@@ -65,13 +69,17 @@ class OnboardingRequest(BaseModel):
     environment: str = Field(max_length=20, pattern=SLUG)
     existing_terraform: ExistingSource | None = None
     existing_ansible: ExistingAnsible | None = None
-    region: Literal["us-east-2"] = "us-east-2"
+    region: str = Field(default=DEFAULT_REGION, max_length=32, pattern=AWS_REGION)
+    az_a: str | None = Field(default=None, max_length=33, pattern=AWS_ZONE)
+    az_b: str | None = Field(default=None, max_length=33, pattern=AWS_ZONE)
     state_bucket: str | None = Field(default=None, min_length=3, max_length=63, pattern=r"^[a-z0-9][a-z0-9-]*[a-z0-9]$")
     admin_cidr: str | None = Field(default=None, max_length=18)
-    key_pair: str | None = Field(default=None, max_length=100, pattern=NAME)
-    ami_id: str = Field(default="ami-028ba4d4ccb4b7b72", pattern=r"^ami-[0-9a-f]{17}$")
+    key_pair: str | None = Field(default=None, min_length=1, max_length=255)
+    ami_id: str | None = Field(default=None, pattern=r"^ami-[0-9a-f]{17}$")
     host_type: InstanceType = "t3.medium"
+    build_agent_type: InstanceType | None = None
     ops_type: InstanceType = "t3.large"
+    eks_node_type: InstanceType = "t3.medium"
     dockerhub_repository: str = Field(max_length=120, pattern=r"^[a-z0-9]+(?:[._-][a-z0-9]+)*/[a-z0-9]+(?:[._-][a-z0-9]+)*$")
     dockerhub_username: str | None = Field(default=None, max_length=80, pattern=r"^[a-z0-9][a-z0-9_-]*$")
     sonar_project: str = Field(max_length=100, pattern=r"^[a-zA-Z0-9][a-zA-Z0-9_.:-]*$")
@@ -96,11 +104,20 @@ class OnboardingRequest(BaseModel):
         if self.existing_terraform is None:
             if any(value is None for value in (self.state_bucket, self.admin_cidr, self.key_pair)):
                 raise ValueError("Generated Terraform requires a state bucket, administration CIDR, and EC2 key pair.")
+            if self.az_a is None and self.az_b is None and self.region == DEFAULT_REGION:
+                self.az_a, self.az_b = "us-east-2a", "us-east-2b"
+            validate_aws_zones(self.region, self.az_a, self.az_b)
             if len(f"{self.name}-{self.environment}") > 25:
                 raise ValueError("Use at most 25 characters for project and environment combined, including the separator.")
         if self.existing_ansible is None and self.dockerhub_username is None:
             raise ValueError("Generated Ansible requires the Docker Hub login username for Jenkins.")
         return self
+
+
+
+def validate_aws_zones(region, az_a, az_b):
+    if not az_a or not az_b or az_a == az_b or az_a[:-1] != region or az_b[:-1] != region:
+        raise ValueError("Choose two distinct standard Availability Zones in the selected AWS region.")
 
 
 def snapshot(root, name, paths):
@@ -125,6 +142,7 @@ TERRAFORM_NOTES = {
     "compute.tf": "Terraform provisions these EC2 instances and exports their assigned addresses.",
     "outputs.tf": "InfraPilot reads infrapilot_bootstrap after apply and passes it to Ansible.",
     "eks.tf": "Terraform provisions EKS. InfraPilot deploys verified app images with Helm.",
+    "jenkins_agent_ssh.tf": "The Jenkins controller launches both agents over private SSH.",
 }
 ANSIBLE_NOTES = {
     "inventory/hosts-dev.yml": "InfraPilot supplies the current public and private addresses from Terraform for initial bootstrap.",
@@ -169,9 +187,23 @@ def project_comments(files, request, component, notes):
 
 def terraform_files(root, request, prefix):
     files = snapshot(root, "dp-platform-infra", [".terraform.lock.hcl", ".gitignore", "*.tf", "iam", "userdata"])
+    # Replace both original AZ names in one pass, including when the new order is reversed.
+    zones = {"us-east-2a": request.az_a, "us-east-2b": request.az_b}
     for path in files:
         if path.endswith(".tf"):
             body = files[path].decode()
+            body = re.sub(r"\bus-east-2[ab]\b", lambda match: zones[match[0]], body)
+            if path in {"backend.tf", "variables.tf"}:
+                body = body.replace('"us-east-2"', f'"{request.region}"')
+            if path == "compute.tf":
+                body = body.replace('default     = "ami-028ba4d4ccb4b7b72"', "default     = null")
+                body = body.replace("ami                         = var.amazon_linux_ami_id",
+                                    "ami                         = local.infrapilot_ec2_ami")
+                controller, marker, agent = body.partition('resource "aws_instance" "build_agent" {')
+                body = controller + marker + agent.replace("= var.instance_type", "= var.build_agent_instance_type", 1)
+            if path == "eks.tf":
+                body = body.replace('instance_types = [\n    "t3.medium"\n  ]',
+                                    "instance_types = [var.eks_node_instance_type]")
             body = body.replace("dp-platform/terraform.tfstate", "@STATE_KEY@")
             body = body.replace("/dp-platform/*", "/@STATE_PREFIX@/*")
             body = body.replace("dp-terraform-state-686953641182", "@STATE_BUCKET@")
@@ -182,13 +214,49 @@ def terraform_files(root, request, prefix):
             body = body.replace("@STATE_KEY@", f"{prefix}/terraform.tfstate")
             body = body.replace("@STATE_PREFIX@", prefix).replace("@STATE_BUCKET@", request.state_bucket)
             files[path] = body.encode()
+    files["ami.tf"] = f"""# Resolve the regional x86-64 image during planning unless an override was supplied.
+data "aws_ssm_parameter" "infrapilot_al2023" {{
+  count = var.amazon_linux_ami_id == null ? 1 : 0
+  name  = "{AL2023_PARAMETER}"
+}}
+
+locals {{
+  infrapilot_ec2_ami = var.amazon_linux_ami_id == null ? nonsensitive(data.aws_ssm_parameter.infrapilot_al2023[0].value) : var.amazon_linux_ami_id
+}}
+""".encode()
+    files["compute_options.tf"] = b"""variable "build_agent_instance_type" {
+  description = "EC2 instance type for the Jenkins build agent"
+  type        = string
+}
+
+variable "eks_node_instance_type" {
+  description = "EC2 instance type for the EKS managed node group"
+  type        = string
+}
+"""
+    files["jenkins_agent_ssh.tf"] = b"""resource "aws_vpc_security_group_ingress_rule" "jenkins_controller_to_agents" {
+  for_each = {
+    build_agent  = aws_security_group.build_agent.id
+    platform_ops = aws_security_group.platform_ops.id
+  }
+
+  security_group_id            = each.value
+  referenced_security_group_id = aws_security_group.jenkins.id
+  description                  = "SSH from the Jenkins controller"
+  ip_protocol                  = "tcp"
+  from_port                    = 22
+  to_port                      = 22
+}
+"""
     files["terraform.tfvars.json"] = encoded_json({
         "aws_region": request.region, "environment": request.environment, "vpc_cidr": "10.0.0.0/16",
-        "public_subnets": {"us-east-2a": "10.0.0.0/20", "us-east-2b": "10.0.32.0/20"},
-        "private_subnets": {"us-east-2a": "10.0.16.0/20", "us-east-2b": "10.0.48.0/20"},
+        "public_subnets": {request.az_a: "10.0.0.0/20", request.az_b: "10.0.32.0/20"},
+        "private_subnets": {request.az_a: "10.0.16.0/20", request.az_b: "10.0.48.0/20"},
         "admin_ip": request.admin_cidr, "key_pair_name": request.key_pair,
         "amazon_linux_ami_id": request.ami_id, "instance_type": request.host_type,
+        "build_agent_instance_type": request.build_agent_type or request.host_type,
         "platform_ops_instance_type": request.ops_type,
+        "eks_node_instance_type": request.eks_node_type,
     })
     return project_comments(files, request, "Terraform", TERRAFORM_NOTES)
 
@@ -316,8 +384,14 @@ reviewable plan using the selected directories:
 
     infrapilot bootstrap-plan --terraform-repo "{terraform_dir}" --ansible-repo "{ansible_dir}" --run-dir ./bootstrap-run --enable-eks
 
-Generated Terraform inherits the DP platform’s Ohio region and network
-defaults. Review the target account, state and permissions before applying.
+Generated Terraform uses the selected region and two zones. Its state bucket
+and EC2 key pair must already exist in that account and region. Review the
+resolved EC2 image, target account, state and permissions before applying.
+At apply time, provide the local SSH private key with `--ssh-key-file` and
+the local Ansible Vault password file with `--vault-password-file`. SSH
+authenticates Ansible to the EC2 instances. The Vault password lets Ansible
+decrypt the configuration during first bootstrap while Jenkins is being
+installed. Keep both files outside the repositories and the bundle.
 Use dedicated test infrastructure if the existing repositories also serve
 a separate environment.
 

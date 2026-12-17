@@ -5,7 +5,7 @@
   <meta name="viewport" content="width=device-width, initial-scale=1">
   <title>Set up a project · InfraPilot</title>
   <link rel="stylesheet" href="/dashboard/assets/dashboard.css?v=onboarding-validation-1">
-  <script defer src="/dashboard/assets/onboarding.js?v=onboarding-validation-1"></script>
+  <script defer src="/dashboard/assets/onboarding.js?v=aws-compute-1"></script>
 </head>
 <body>
   <header class="top"><div class="wrap brand"><span class="mark" aria-hidden="true">IP</span> InfraPilot</div></header>
@@ -49,20 +49,38 @@
       <fieldset id="generated-terraform-fields">
         <legend>Generated Terraform settings</legend>
         <div class="create-fields">
-          <div><label for="region">AWS region</label><select id="region" name="region"><option value="us-east-2">US East (Ohio)</option></select></div>
-          <div><label for="state_bucket">Existing S3 state bucket</label><input id="state_bucket" name="state_bucket" required maxlength="63"></div>
+          <div><label for="region">AWS region</label><input id="region" name="region" list="aws-regions" value="us-east-2" maxlength="32" required></div>
+          <div><label for="az_a">First Availability Zone</label><input id="az_a" name="az_a" list="aws-zones" value="us-east-2a" maxlength="33" required></div>
+          <div><label for="az_b">Second Availability Zone</label><input id="az_b" name="az_b" list="aws-zones" value="us-east-2b" maxlength="33" required></div>
+          <div><label for="state_bucket">Existing S3 state bucket in this region</label><input id="state_bucket" name="state_bucket" required maxlength="63"></div>
           <div><label for="admin_cidr">Bootstrap workstation IPv4 CIDR</label><input id="admin_cidr" name="admin_cidr" required placeholder="203.0.113.42/32"></div>
-          <div><label for="key_pair">Existing EC2 key pair name</label><input id="key_pair" name="key_pair" required maxlength="100"></div>
+          <div><label for="key_pair">Existing EC2 key pair name</label><input id="key_pair" name="key_pair" list="aws-key-pairs" required maxlength="255"></div>
         </div>
+
+        <datalist id="aws-regions"></datalist>
+        <datalist id="aws-zones"></datalist>
+        <datalist id="aws-key-pairs"></datalist>
+        <div class="create-fields">
+          <div><button type="button" id="load-aws-regions">Load AWS regions</button></div>
+          <div><button type="button" id="load-aws-options">Load zones and key pairs</button></div>
+        </div>
+        <p id="aws-options-status" role="status">Use the AWS CLI profile on this host or enter the settings manually.</p>
 
         <details>
           <summary>Compute settings</summary>
           <div class="create-fields">
-            <div><label for="ami_id">Amazon Linux 2023 AMI ID</label><input id="ami_id" name="ami_id" required value="ami-028ba4d4ccb4b7b72" maxlength="21"></div>
-            <div><label for="host_type">Jenkins controller and build agent</label><select id="host_type" name="host_type"><option>t3.medium</option><option>t3.large</option><option>t3.xlarge</option></select></div>
-            <div><label for="ops_type">Platform Ops instance</label><select id="ops_type" name="ops_type"><option>t3.medium</option><option selected>t3.large</option><option>t3.xlarge</option></select></div>
+            <div><label for="ami_id">Custom Amazon Linux 2023 AMI ID</label><input id="ami_id" name="ami_id" placeholder="Automatic Amazon Linux 2023 (x86-64)" maxlength="21"></div>
+            <div><label for="host_type">Jenkins controller instance type</label><input id="host_type" name="host_type" list="compute-first" value="t3.medium" maxlength="40" required></div>
+            <div><label for="build_agent_type">Jenkins build agent instance type</label><input id="build_agent_type" name="build_agent_type" list="compute-first" value="t3.medium" maxlength="40" required></div>
+            <div><label for="ops_type">Platform Ops instance type</label><input id="ops_type" name="ops_type" list="compute-second" value="t3.large" maxlength="40" required></div>
+            <div><label for="eks_node_type">EKS managed node instance type</label><input id="eks_node_type" name="eks_node_type" list="compute-both" value="t3.medium" maxlength="40" required></div>
           </div>
-          <p>EC2 root disks use the template’s 30 GiB setting. EKS uses the template’s managed node group.</p>
+          <datalist id="compute-first"></datalist>
+          <datalist id="compute-second"></datalist>
+          <datalist id="compute-both"></datalist>
+          <button type="button" id="load-compute-options">Load AWS instance types</button>
+          <p id="compute-options-status" role="status"></p>
+          <p>EC2 root disks use the template’s 30 GiB setting.</p>
         </details>
       </fieldset>
 

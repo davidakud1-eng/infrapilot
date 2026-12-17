@@ -13,7 +13,8 @@ from infrapilot import catalog
 from infrapilot.db import connect
 from infrapilot.github_onboarding import GitHubReviewRequest, review
 from infrapilot.github_publish import ConfirmedPublish, PublishRequest, prepare, publish
-from infrapilot.onboarding import OnboardingRequest, bundle
+from infrapilot.onboarding import AWS_REGION, AWS_ZONE, OnboardingRequest, bundle, validate_aws_zones
+from infrapilot.onboarding_aws import enabled_regions, instance_type_options, regional_options
 from infrapilot.preview_access import NO_CACHE, read_preview
 from infrapilot.setup_validation import validate_setup
 
@@ -66,6 +67,38 @@ def validate_onboarding_origin(request: Request):
     validate_browser_origin(request, required=True)
     if request.client is None or request.client.host not in {"127.0.0.1", "::1"}:
         raise HTTPException(403, "Open onboarding from the local InfraPilot host.")
+
+
+@app.post("/onboarding/aws-options")
+def onboarding_aws_options(http_request: Request, response: Response,
+                           region: Annotated[str | None, Query(pattern=AWS_REGION, max_length=32)] = None):
+    validate_onboarding_origin(http_request)
+    try:
+        result = enabled_regions() if region is None else regional_options(region)
+    except ValueError as error:
+        raise HTTPException(503, str(error)) from error
+    response.headers["Cache-Control"] = "no-store"
+    return result
+
+
+@app.post("/onboarding/aws-instance-types")
+def onboarding_aws_instance_types(
+    http_request: Request, response: Response,
+    region: Annotated[str, Query(pattern=AWS_REGION, max_length=32)],
+    az_a: Annotated[str, Query(pattern=AWS_ZONE, max_length=33)],
+    az_b: Annotated[str, Query(pattern=AWS_ZONE, max_length=33)],
+):
+    validate_onboarding_origin(http_request)
+    try:
+        validate_aws_zones(region, az_a, az_b)
+    except ValueError as error:
+        raise HTTPException(422, str(error)) from error
+    try:
+        result = instance_type_options(region, az_a, az_b)
+    except ValueError as error:
+        raise HTTPException(503, str(error)) from error
+    response.headers["Cache-Control"] = "no-store"
+    return result
 
 
 @app.post("/onboarding/github-review")

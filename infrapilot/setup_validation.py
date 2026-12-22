@@ -2,7 +2,6 @@
 
 import io
 import json
-import os
 import re
 import subprocess
 from pathlib import Path, PurePosixPath
@@ -14,6 +13,7 @@ import hcl2
 import yaml
 from lark.exceptions import LarkError
 
+from infrapilot.ansible_sources import MissingCheckout, git_read, pinned_checkout
 from infrapilot.bootstrap_inventory import render_inventory_vars
 from infrapilot.github_publish import PIPELINE_PATH, published_jenkins_defaults
 from infrapilot.onboarding import bundle
@@ -28,36 +28,10 @@ HOSTS = (
 )
 
 
-class MissingCheckout(ValueError):
-    """A pinned source has to be made available to the local API."""
-
-
-def git_read(checkout, *arguments):
-    return subprocess.run(
-        ["git", "-C", str(checkout), *arguments], check=True, capture_output=True, timeout=10,
-    ).stdout
-
-
 def reader(archive, component, source):
     if source is None:
         return lambda path: archive.read(f"{component}/{path}").decode("utf-8")
-    root = os.environ.get("INFRAPILOT_ONBOARDING_TEMPLATES")
-    name = source.repository.split("/")[1]
-    checkout = Path(root) / name if root else None
-    expected = source.repository.lower().removesuffix(".git")
-    try:
-        if checkout is None or not checkout.is_dir():
-            raise OSError("Checkout directory missing")
-        remote = git_read(checkout, "config", "--local", "--get", "remote.origin.url").decode().strip().lower()
-        github_origin = re.fullmatch(r"(?:https://github\.com/|git@github\.com:|ssh://git@github\.com/)([^?#]+)", remote)
-        if github_origin is None or github_origin[1].removesuffix(".git") != expected:
-            raise OSError("Checkout origin differs from selected repository")
-        if git_read(checkout, "cat-file", "-t", source.commit).strip() != b"commit":
-            raise OSError("Revision is not a commit")
-    except (OSError, subprocess.SubprocessError, UnicodeError) as error:
-        raise MissingCheckout(
-            f"Place a local checkout of {source.repository} named {name} in the templates directory and fetch the selected commit."
-        ) from error
+    checkout = pinned_checkout(source)
 
     def read(path):
         repo_path = str(PurePosixPath(source.directory) / path)

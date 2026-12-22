@@ -4,23 +4,39 @@ from urllib.parse import urlsplit
 from uuid import UUID, uuid4
 
 from fastapi import FastAPI, Header, HTTPException, Query, Request, Response
-from fastapi.responses import FileResponse, PlainTextResponse
+from fastapi.exception_handlers import request_validation_exception_handler
+from fastapi.exceptions import RequestValidationError
+from fastapi.responses import FileResponse, JSONResponse, PlainTextResponse
 from fastapi.staticfiles import StaticFiles
 from psycopg.types.json import Jsonb
-from pydantic import BaseModel, ConfigDict, Field
+from pydantic import BaseModel, ConfigDict, Field, SecretStr
 
 from infrapilot import catalog
 from infrapilot.db import connect
 from infrapilot.github_onboarding import GitHubReviewRequest, review
 from infrapilot.github_publish import ConfirmedPublish, PublishRequest, prepare, publish
-from infrapilot.onboarding import AWS_REGION, AWS_ZONE, OnboardingRequest, bundle, validate_aws_zones
-from infrapilot.onboarding_aws import enabled_regions, instance_type_options, regional_options
+from infrapilot.onboarding import (
+    AWS_REGION, AWS_ZONE, GITHUB_REPOSITORY, SLUG, ExistingSource, OnboardingRequest, bundle, validate_aws_zones,
+)
+from infrapilot.onboarding_aws import ami_options, enabled_regions, instance_type_options, regional_options
 from infrapilot.preview_access import NO_CACHE, read_preview
 from infrapilot.setup_validation import validate_setup
+from infrapilot.vault_wsl import check_vault_on_runner
 
 app = FastAPI(title="InfraPilot")
 DASHBOARD = Path(__file__).parent / "dashboard"
 app.mount("/dashboard/assets", StaticFiles(directory=DASHBOARD), name="dashboard-assets")
+
+
+@app.exception_handler(RequestValidationError)
+async def validation_error(request: Request, error: RequestValidationError):
+    if request.url.path.startswith("/onboarding/"):
+        detail = [
+            {key: item[key] for key in ("loc", "msg", "type")}
+            for item in error.errors()
+        ]
+        return JSONResponse(status_code=422, content={"detail": detail})
+    return await request_validation_exception_handler(request, error)
 
 
 @app.get("/dashboard", include_in_schema=False)
@@ -69,12 +85,54 @@ def validate_onboarding_origin(request: Request):
         raise HTTPException(403, "Open onboarding from the local InfraPilot host.")
 
 
+class BootstrapVaultCheck(BaseModel):
+    model_config = ConfigDict(extra="forbid", strict=True)
+
+    password: SecretStr = Field(min_length=1, max_length=4096)
+    project: str | None = Field(default=None, max_length=24, pattern=SLUG)
+    repository: str | None = Field(default=None, max_length=181, pattern=GITHUB_REPOSITORY)
+    environment: str | None = Field(default=None, max_length=20, pattern=SLUG)
+    existing_ansible: ExistingSource | None = None
+
+
+@app.post("/onboarding/check-vault")
+def onboarding_check_vault(settings: BootstrapVaultCheck, request: Request, response: Response):
+    validate_onboarding_origin(request)
+    try:
+        if settings.existing_ansible is None and not (settings.project and settings.repository and settings.environment):
+            raise ValueError("Fill in the project name, repository and environment above to locate generated Ansible.")
+        check_vault_on_runner(
+            settings.existing_ansible, project=settings.project, repository=settings.repository,
+            environment=settings.environment, password=settings.password.get_secret_value(),
+        )
+    except ValueError as error:
+        raise HTTPException(422, str(error)) from error
+    except OSError as error:
+        raise HTTPException(422, "The Vault or password source is unavailable on this runner.") from error
+    response.headers["Cache-Control"] = "no-store"
+    return {"detail": "Vault unlocked."}
+
+
 @app.post("/onboarding/aws-options")
 def onboarding_aws_options(http_request: Request, response: Response,
                            region: Annotated[str | None, Query(pattern=AWS_REGION, max_length=32)] = None):
     validate_onboarding_origin(http_request)
     try:
         result = enabled_regions() if region is None else regional_options(region)
+    except ValueError as error:
+        raise HTTPException(503, str(error)) from error
+    response.headers["Cache-Control"] = "no-store"
+    return result
+
+
+@app.post("/onboarding/aws-amis")
+def onboarding_aws_amis(
+    request: Request, response: Response,
+    region: Annotated[str, Query(pattern=AWS_REGION, max_length=32)],
+):
+    validate_onboarding_origin(request)
+    try:
+        result = ami_options(region)
     except ValueError as error:
         raise HTTPException(503, str(error)) from error
     response.headers["Cache-Control"] = "no-store"

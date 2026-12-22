@@ -32,19 +32,34 @@ const terraformSettings = document.querySelector("#generated-terraform-fields");
 const ansibleSettings = document.querySelector("#generated-ansible-fields");
 const awsRegion = form.elements.region;
 const awsStatus = document.querySelector("#aws-options-status");
-const awsRegions = document.querySelector("#aws-regions");
-const awsZones = document.querySelector("#aws-zones");
-const awsKeyPairs = document.querySelector("#aws-key-pairs");
-let lastRegion = awsRegion.value;
+const firstZone = form.elements.az_a;
+const secondZone = form.elements.az_b;
+const existingKey = form.elements.key_pair;
+const keySource = form.elements.key_source;
+const publicKeyText = form.elements.ssh_public_key;
+const publicKeyFile = document.querySelector("#public-key-file");
+const registeredKeyHelp = document.querySelector("#registered-key-help");
+const publicKeyHelp = document.querySelector("#public-key-help");
+let publicKeyFromFile;
+let fileRevision = 0;
+let availableZones = ["us-east-2a", "us-east-2b"];
+let awsAccount;
 let awsRevision = 0;
+const computeDetails = document.querySelector("#compute-settings");
 const computeStatus = document.querySelector("#compute-options-status");
-const computeLists = {
-  first_zone: document.querySelector("#compute-first"),
-  second_zone: document.querySelector("#compute-second"),
-  both_zones: document.querySelector("#compute-both"),
-};
+const computeRefresh = document.querySelector("#load-compute-options");
+const computeSelectors = [...form.querySelectorAll("[data-compute-placement]")];
+const amiMode = form.elements.ami_mode;
+const regionalAmis = document.querySelector("#regional-ami-options");
+const amiStatus = document.querySelector("#ami-options-status");
+let amiRegion = awsRegion.value;
+let loadedAmiRegion;
+let pendingAmiRegion;
+let amiRevision = 0;
 const exampleInstanceTypes = ["t3.medium", "t3.large", "t3.xlarge", "m6i.large", "m6i.xlarge", "c6i.large"];
 let computeRevision = 0;
+let loadedComputeLocation;
+let pendingComputeLocation;
 const instanceTypeHelp = "Use an EC2 instance type such as t3.medium or m6i.large.";
 const formatHelp = {
   name: "Use a lowercase name such as payments-api.",
@@ -105,12 +120,12 @@ function validationMessage(error) {
 }
 
 function readSettings() {
-  for (const input of form.querySelectorAll("input")) {
+  for (const input of form.querySelectorAll("input:not([type=file])")) {
     input.value = input.value.trim();
   }
   const {
     artifact_mode, artifact_url, artifact_user, terraform_mode, ansible_mode, github_owner, github_visibility,
-    validation_target,
+    validation_target, key_source, manual_key_pair, ami_mode,
     terraform_repository, terraform_commit, terraform_directory,
     ansible_repository, ansible_commit, ansible_directory, ansible_jenkins_job, ...settings
   } = Object.fromEntries(new FormData(form));
@@ -125,7 +140,16 @@ function readSettings() {
       directory: ansible_directory, jenkins_job: ansible_jenkins_job,
     };
   }
-  if (!settings.ami_id) delete settings.ami_id;
+  if (key_source === "manual") settings.key_pair = manual_key_pair;
+  if (key_source === "file") settings.ssh_public_key = publicKeyFromFile;
+  if (key_source === "paste") settings.ssh_public_key = publicKeyValue(publicKeyText.value);
+  if (ami_mode?.startsWith("ami-")) settings.ami_id = ami_mode;
+  else if (ami_mode !== "custom") delete settings.ami_id;
+  for (const select of computeSelectors) {
+    const manualField = `${select.name}_manual`;
+    if (settings[select.name] === "manual") settings[select.name] = settings[manualField];
+    delete settings[manualField];
+  }
   settings.duration = Number(settings.duration);
   if (artifact_mode === "artifactory") {
     settings.artifactory = {repository_url: artifact_url, username: artifact_user};
@@ -145,98 +169,254 @@ async function post(path, data) {
   return response;
 }
 
-function setAwsSuggestions(list, values) {
-  list.replaceChildren(...values.map(value => new Option(value)));
+function showCustomValue(input, enabled) {
+  input.parentElement.hidden = input.disabled = !enabled;
+  input.required = enabled;
+}
+
+function fillComputeOptions(offerings) {
+  for (const select of computeSelectors) {
+    const previous = select.value;
+    const choices = offerings ? offerings[select.dataset.computePlacement] : exampleInstanceTypes;
+    const options = choices.map(value => new Option(value));
+    if (previous && previous !== "manual" && !choices.includes(previous)) {
+      const note = offerings ? "unlisted in these zones" : "current selection";
+      options.unshift(new Option(`${previous} (${note})`, previous));
+    }
+    options.push(new Option("Enter a custom instance type", "manual"));
+    select.replaceChildren(...options);
+    select.value = previous;
+  }
 }
 
 function resetComputeChoices() {
   computeRevision++;
-  for (const list of Object.values(computeLists)) setAwsSuggestions(list, exampleInstanceTypes);
-  computeStatus.textContent = "Load AWS offerings for the selected zones, or enter instance types manually.";
+  loadedComputeLocation = pendingComputeLocation = undefined;
+  computeRefresh.disabled = false;
+  fillComputeOptions();
+  computeStatus.textContent = "Showing preset sizes. AWS offerings depend on the selected zones.";
 }
 
 function computeLocation() {
-  return new URLSearchParams({
-    region: awsRegion.value.trim(),
-    az_a: form.elements.az_a.value.trim(),
-    az_b: form.elements.az_b.value.trim(),
-  });
+  if (!awsRegion.value || !firstZone.value || !secondZone.value) return;
+  return new URLSearchParams({region: awsRegion.value, az_a: firstZone.value, az_b: secondZone.value}).toString();
 }
 
-async function loadComputeChoices(event) {
-  const button = event.currentTarget;
+async function loadComputeChoices(refresh = false) {
+  if (terraformSettings.disabled) return;
   const location = computeLocation();
+  if (!location) {
+    if (refresh) computeStatus.textContent = "Select a region and two Availability Zones first.";
+    return;
+  }
+  if (pendingComputeLocation === location || (!refresh && loadedComputeLocation === location)) return;
   const revision = ++computeRevision;
-  button.disabled = true;
+  pendingComputeLocation = location;
+  computeRefresh.disabled = true;
   computeStatus.textContent = "Reading instance type offerings from AWS…";
   try {
     const response = await post(`/onboarding/aws-instance-types?${location}`, {});
     const options = await response.json();
-    if (revision !== computeRevision || String(location) !== String(computeLocation())) return;
-    for (const [placement, list] of Object.entries(computeLists)) {
-      setAwsSuggestions(list, options[placement]);
-    }
+    if (revision !== computeRevision || location !== computeLocation()) return;
+    fillComputeOptions(options);
+    loadedComputeLocation = location;
     computeStatus.textContent = `Found ${options.first_zone.length} types for Jenkins, `
       + `${options.second_zone.length} for Platform Ops, and ${options.both_zones.length} across both EKS zones.`;
   } catch (error) {
-    if (revision === computeRevision) computeStatus.textContent = error.message;
+    if (revision === computeRevision) {
+      const fallback = loadedComputeLocation === location ? "Showing the last loaded sizes." : "Showing preset sizes.";
+      computeStatus.textContent = `${error.message} ${fallback}`;
+    }
   } finally {
-    button.disabled = false;
+    if (revision === computeRevision) {
+      pendingComputeLocation = undefined;
+      computeRefresh.disabled = false;
+    }
   }
 }
 
-resetComputeChoices();
-for (const zone of [form.elements.az_a, form.elements.az_b]) {
-  zone.addEventListener("change", resetComputeChoices);
+function syncAmiRegion() {
+  if (amiRegion === awsRegion.value) return;
+  amiRegion = awsRegion.value;
+  loadedAmiRegion = pendingAmiRegion = undefined;
+  amiRevision++;
+  if (amiMode.value.startsWith("ami-")) amiMode.value = "";
+  regionalAmis.replaceChildren();
+  amiStatus.textContent = "";
 }
-document.querySelector("#load-compute-options").addEventListener("click", loadComputeChoices);
 
-awsRegion.addEventListener("change", () => {
-  if (awsRegion.value.trim() === lastRegion) return;
-  lastRegion = awsRegion.value.trim();
-  awsRevision++;
-  form.elements.az_a.value = "";
-  form.elements.az_b.value = "";
-  form.elements.key_pair.value = "";
-  setAwsSuggestions(awsZones, []);
-  setAwsSuggestions(awsKeyPairs, []);
-  resetComputeChoices();
-  awsStatus.textContent = "Load zones and key pairs for this region, or enter their names.";
+async function loadAmiChoices(refresh = false) {
+  syncAmiRegion();
+  const region = amiRegion;
+  if (terraformSettings.disabled || !region || pendingAmiRegion === region
+      || (!refresh && loadedAmiRegion === region)) return;
+  const revision = ++amiRevision;
+  pendingAmiRegion = region;
+  amiStatus.textContent = "Loading Amazon Linux 2023 AMIs…";
+  try {
+    const result = await (await post(`/onboarding/aws-amis?region=${encodeURIComponent(region)}`, {})).json();
+    if (revision !== amiRevision || region !== awsRegion.value) return;
+    const selected = amiMode.value;
+    regionalAmis.replaceChildren(...result.images.map(image =>
+      new Option(`Kernel ${image.kernel} · ${image.created_at.slice(0, 10)} · ${image.id}`, image.id)));
+    amiMode.value = selected.startsWith("ami-") && !result.images.some(image => image.id === selected)
+      ? "" : selected;
+    if (amiMode.value !== selected) form.dispatchEvent(new Event("input"));
+    loadedAmiRegion = region;
+    amiStatus.textContent = result.images.length ? `Recent x86-64 images in ${region}.`
+      : `No Amazon Linux 2023 images returned for ${region}.`;
+  } catch (error) {
+    if (revision === amiRevision) amiStatus.textContent = error.message;
+  } finally {
+    if (revision === amiRevision) pendingAmiRegion = undefined;
+  }
+}
+
+function loadOpenComputeChoices() {
+  if (computeDetails.open) {
+    loadComputeChoices();
+    loadAmiChoices();
+  }
+}
+
+for (const select of computeSelectors) {
+  select.addEventListener("change", () =>
+    showCustomValue(form.elements[`${select.name}_manual`], select.value === "manual"));
+}
+amiMode.addEventListener("change", () => showCustomValue(form.elements.ami_id, amiMode.value === "custom"));
+computeDetails.addEventListener("toggle", loadOpenComputeChoices);
+computeRefresh.addEventListener("click", () => {
+  loadComputeChoices(true);
+  loadAmiChoices(true);
+});
+terraformMode.addEventListener("change", loadOpenComputeChoices);
+resetComputeChoices();
+
+function setSelectOptions(select, values, selected, placeholder) {
+  select.replaceChildren(new Option(placeholder, ""), ...values.map(value => new Option(value)));
+  select.value = values.includes(selected) ? selected : "";
+}
+
+function updateSecondZone(previous = secondZone.value) {
+  const choices = availableZones.filter(zone => zone !== firstZone.value);
+  setSelectOptions(secondZone, choices, choices.includes(previous) ? previous : choices[0], "Select a zone");
+}
+
+function publicKeyValue(text) {
+  const match = text.trim().match(/^(ssh-ed25519|ssh-rsa)[ \t]+([A-Za-z0-9+/]+={0,2})(?:[ \t]+[^\r\n]*)?$/);
+  return match ? `${match[1]} ${match[2]}` : undefined;
+}
+
+function updateKeySource() {
+  for (const field of form.querySelectorAll("[data-key-source]")) {
+    const enabled = field.dataset.keySource === keySource.value;
+    field.hidden = !enabled;
+    const control = field.querySelector("input, select, textarea");
+    control.disabled = !enabled;
+    control.required = enabled;
+  }
+  const importsPublicKey = ["file", "paste"].includes(keySource.value);
+  publicKeyHelp.hidden = !importsPublicKey;
+  registeredKeyHelp.hidden = importsPublicKey;
+}
+
+keySource.addEventListener("change", updateKeySource);
+updateKeySource();
+publicKeyText.addEventListener("input", () => {
+  publicKeyText.setCustomValidity(publicKeyText.value && !publicKeyValue(publicKeyText.value)
+    ? "Paste one OpenSSH public key beginning with ssh-ed25519 or ssh-rsa." : "");
+});
+publicKeyFile.addEventListener("change", async () => {
+  const current = ++fileRevision;
+  const file = publicKeyFile.files[0];
+  publicKeyFromFile = undefined;
+  publicKeyFile.setCustomValidity(file ? "Reading the public key file…" : "");
+  if (!file) return;
+  try {
+    if (file.size <= 8192) {
+      const publicKey = publicKeyValue(await file.text());
+      if (current !== fileRevision) return;
+      publicKeyFromFile = publicKey;
+    }
+  } catch {
+    if (current !== fileRevision) return;
+  }
+  publicKeyFile.setCustomValidity(publicKeyFromFile ? "" : "Choose an OpenSSH public key file (.pub).");
+  if (!publicKeyFromFile && keySource.value === "file") publicKeyFile.reportValidity();
 });
 
-async function loadAwsChoices(loadRegions, button) {
-  const region = awsRegion.value.trim();
-  if (!loadRegions && !/^[a-z]{2}-[a-z]+-[0-9]+$/.test(region)) {
-    awsStatus.textContent = "Enter an AWS region code first.";
-    return;
-  }
+firstZone.addEventListener("change", () => {
+  updateSecondZone();
+  resetComputeChoices();
+  loadOpenComputeChoices();
+});
+secondZone.addEventListener("change", () => {
+  resetComputeChoices();
+  loadOpenComputeChoices();
+});
+awsRegion.addEventListener("change", () => {
+  syncAmiRegion();
+  loadAwsChoices(false);
+});
+document.querySelector("#refresh-aws-choices").addEventListener("click", () => loadAwsChoices(true));
+
+async function loadAwsChoices(refreshRegions) {
+  form.dispatchEvent(new Event("input"));
   const revision = ++awsRevision;
-  button.disabled = true;
-  awsStatus.textContent = "Reading available choices from AWS…";
+  let region = awsRegion.value;
+  const previousRegion = region;
+  const previousFirst = firstZone.value;
+  const previousSecond = secondZone.value;
+  const previousKey = existingKey.value;
+  availableZones = [];
+  for (const select of [firstZone, secondZone, existingKey]) {
+    setSelectOptions(select, [], "", "Loading AWS choices…");
+  }
+  resetComputeChoices();
+  awsStatus.textContent = "Reading AWS choices…";
   try {
-    const suffix = loadRegions ? "" : `?region=${encodeURIComponent(region)}`;
-    const choices = await (await post(`/onboarding/aws-options${suffix}`, {})).json();
-    if (revision !== awsRevision || (!loadRegions && region !== awsRegion.value.trim())) return;
-    if (loadRegions) {
-      setAwsSuggestions(awsRegions, choices.regions);
-      awsStatus.textContent = `${choices.regions.length} enabled EC2 regions in AWS account ${choices.account}.`;
-    } else {
-      setAwsSuggestions(awsZones, choices.zones);
-      setAwsSuggestions(awsKeyPairs, choices.key_pairs);
-      const keyStatus = choices.key_pairs.length ? `${choices.key_pairs.length} key pairs` : "no key pairs";
-      awsStatus.textContent = `${region} has ${choices.zones.length} available zones and ${keyStatus}.`;
+    if (refreshRegions) {
+      const regions = await (await post("/onboarding/aws-options", {})).json();
+      if (revision !== awsRevision) return;
+      awsAccount = regions.account;
+      region = regions.regions.includes(region) ? region : regions.regions[0];
+      setSelectOptions(awsRegion, regions.regions, region, "Select a region");
+      syncAmiRegion();
     }
+    if (!region) throw new Error("No enabled AWS regions are available.");
+    const result = await (await post(`/onboarding/aws-options?region=${encodeURIComponent(region)}`, {})).json();
+    if (revision !== awsRevision) return;
+    availableZones = result.zones;
+    const keepChoices = refreshRegions && previousRegion === region;
+    const selectedFirst = keepChoices && availableZones.includes(previousFirst) ? previousFirst : availableZones[0];
+    setSelectOptions(firstZone, availableZones, selectedFirst, "Select a zone");
+    updateSecondZone(keepChoices ? previousSecond : "");
+    setSelectOptions(existingKey, result.key_pairs, keepChoices ? previousKey : "", "Select an EC2 key pair");
+    const accountLabel = awsAccount ? `AWS account ${awsAccount}. ` : "";
+    const keyStatus = result.key_pairs_unavailable ? "EC2 key pairs could not be listed."
+      : `${result.key_pairs.length} registered EC2 key pairs.`;
+    awsStatus.textContent = `${accountLabel}${availableZones.length} available zones in ${region}. ${keyStatus}`;
+    loadOpenComputeChoices();
   } catch (error) {
-    if (revision === awsRevision) awsStatus.textContent = error.message;
-  } finally {
-    button.disabled = false;
+    if (revision !== awsRevision) return;
+    // Keep the existing offline Ohio preset usable for local bundle validation.
+    availableZones = awsRegion.value === "us-east-2" ? ["us-east-2a", "us-east-2b"] : [];
+    setSelectOptions(firstZone, availableZones, availableZones[0], "Select a zone");
+    updateSecondZone("");
+    setSelectOptions(existingKey, [], "", "Select an EC2 key pair");
+    awsStatus.textContent = error.message;
   }
 }
 
-document.querySelector("#load-aws-regions").addEventListener("click", event =>
-  loadAwsChoices(true, event.currentTarget));
-document.querySelector("#load-aws-options").addEventListener("click", event =>
-  loadAwsChoices(false, event.currentTarget));
+let awsChoicesStarted = false;
+function startAwsChoices() {
+  if (!awsChoicesStarted && terraformMode.value === "generate") {
+    awsChoicesStarted = true;
+    loadAwsChoices(true);
+  }
+}
+terraformMode.addEventListener("change", startAwsChoices);
+startAwsChoices();
 
 form.addEventListener("submit", async (event) => {
   event.preventDefault();

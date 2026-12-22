@@ -76,6 +76,25 @@ class BootstrapFlowTest(unittest.TestCase):
         flow.apply_plan(self.run, digest)
         self.assertEqual(len(self.events), 6)
 
+    def test_failed_vault_check_leaves_plan_ready_to_retry(self):
+        digest = self.plan()
+        vault = self.root / flow.VAULT_PATH
+        vault.parent.mkdir(parents=True, exist_ok=True)
+        vault.write_text("$ANSIBLE_VAULT;1.1;AES256\n", encoding="utf-8")
+        password_file = self.root / "vault-pass"
+        password_file.touch()
+        with patch.object(flow, "verify_bootstrap_vault", side_effect=ValueError("Vault could not be unlocked.")) as check:
+            with self.assertRaisesRegex(ValueError, "Vault could not be unlocked"):
+                flow.apply_plan(self.run, digest, vault_password_file=password_file)
+        check.assert_called_once_with(self.root, password_file)
+        self.assertEqual(self.events, ["init", "plan"])
+        checkpoint = json.loads((self.run / "bootstrap.json").read_text())
+        self.assertEqual(checkpoint["stage"], "planned")
+        with patch.object(flow, "verify_bootstrap_vault") as check:
+            self.assertEqual(flow.apply_plan(self.run, digest, vault_password_file=password_file)["stage"], "ready")
+        check.assert_called_once_with(self.root, password_file)
+        self.assertEqual(self.events, ["init", "plan", "apply", "output", "ansible", "jenkins"])
+
     def test_changed_plan_stops_before_apply(self):
         digest = self.plan()
         (self.run / "platform.tfplan").write_bytes(b"different plan")

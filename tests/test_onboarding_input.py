@@ -1,5 +1,7 @@
+import base64
 import io
 import json
+import subprocess
 import unittest
 from pathlib import Path
 from unittest.mock import patch
@@ -9,7 +11,7 @@ import hcl2
 from pydantic import ValidationError
 
 from infrapilot.onboarding import ANSIBLE_NOTES, TERRAFORM_NOTES, OnboardingRequest, bundle, project_comments, terraform_files
-from infrapilot.onboarding_aws import instance_type_options
+from infrapilot.onboarding_aws import ami_options, aws_json, instance_type_options
 
 
 class OnboardingInputTest(unittest.TestCase):
@@ -92,6 +94,7 @@ class OnboardingInputTest(unittest.TestCase):
         self.assertEqual(values["private_subnets"], {"eu-west-1c": "10.0.16.0/20", "eu-west-1a": "10.0.48.0/20"})
         self.assertEqual(values["amazon_linux_ami_id"], request.ami_id)
         self.assertEqual(values["key_pair_name"], "preview-key")
+        self.assertNotIn("bootstrap_key_pair.tf", files)
         self.assertIn(b'region = "eu-west-1"', files["backend.tf"])
         self.assertIn(b'public["eu-west-1a"]', files["compute.tf"])
         self.assertIn(b'private["eu-west-1c"]', files["eks.tf"])
@@ -126,15 +129,42 @@ class OnboardingInputTest(unittest.TestCase):
                 self.assertIn(b'"platform_ops" {\n  instance_type = var.platform_ops_instance_type', files["compute.tf"])
                 self.assertIn(b"instance_types = [var.eks_node_instance_type]", files["eks.tf"])
 
+    def test_ami_choices_keep_recent_standard_releases_per_kernel(self):
+        images = [
+            {"id": f"ami-{day:017d}", "name": f"al2023-ami-2023.12.202612{day:02d}.0-kernel-6.18-x86_64",
+             "created_at": f"2026-12-{day:02d}T00:00:00.000Z"}
+            for day in range(1, 6)
+        ]
+        images.extend([
+            {"id": "ami-0123456789abcdef0", "name": "al2023-ami-2023.10.20261120.0-kernel-6.1-x86_64",
+             "created_at": "2026-11-20T00:00:00.000Z"},
+            {"id": "ami-0123456789abcdef1", "name": "al2023-ami-minimal-2023.12.20261210.0-kernel-6.18-x86_64",
+             "created_at": "2026-12-10T00:00:00.000Z"},
+        ])
+        with patch("infrapilot.onboarding_aws.aws_json", return_value=images) as aws:
+            options = ami_options("eu-west-1")["images"]
+        self.assertEqual([image["id"] for image in options], [item["id"] for item in (images[4], images[3], images[2], images[5])])
+        self.assertEqual([image["kernel"] for image in options], ["6.18", "6.18", "6.18", "6.1"])
+        self.assertIn("eu-west-1", aws.call_args.args)
+        self.assertIn("Name=architecture,Values=x86_64", aws.call_args.args)
+
     def test_instance_type_choices_use_zone_offerings_and_architecture_filter(self):
+        defaults = {"root": ["ebs"], "usage": ["on-demand"], "virtualization": ["hvm"],
+                    "bare_metal": False, "ena": "required"}
         with patch("infrapilot.onboarding_aws.aws_json", side_effect=[
-            {"InstanceTypeOfferings": [
+            [
                 {"Location": "eu-west-1c", "InstanceType": "c6i.large"},
                 {"Location": "eu-west-1c", "InstanceType": "m6i.large"},
                 {"Location": "eu-west-1a", "InstanceType": "m6i.large"},
                 {"Location": "eu-west-1a", "InstanceType": "m6g.large"},
-            ]},
-            {"InstanceTypes": [{"InstanceType": name} for name in ("c6i.large", "m6i.large", "t3.medium")]},
+                {"Location": "eu-west-1a", "InstanceType": "r7iz.metal-16xl"},
+                {"Location": "eu-west-1c", "InstanceType": "t2.medium"},
+            ],
+            [
+                *[{"name": name, **defaults} for name in ("c6i.large", "m6i.large", "t3.medium")],
+                {"name": "r7iz.metal-16xl", **defaults, "bare_metal": True},
+                {"name": "t2.medium", **defaults, "ena": "unsupported"},
+            ],
         ]) as aws:
             choices = instance_type_options("eu-west-1", "eu-west-1c", "eu-west-1a")
         self.assertEqual(choices, {
@@ -144,6 +174,43 @@ class OnboardingInputTest(unittest.TestCase):
         })
         self.assertIn("Name=processor-info.supported-architecture,Values=x86_64", aws.call_args.args)
         self.assertIn("Name=location,Values=eu-west-1c,eu-west-1a", aws.call_args_list[0].args)
+
+    def test_aws_lookup_mentions_the_failed_operation_without_raw_stderr(self):
+        error = subprocess.CalledProcessError(
+            254, ["aws"], stderr="An error occurred (UnauthorizedOperation) when calling the "
+            "DescribeInstanceTypes operation: aws-account-details",
+        )
+        with patch("infrapilot.onboarding_aws.subprocess.run", side_effect=error):
+            with self.assertRaises(ValueError) as raised:
+                aws_json("ec2", "describe-instance-types")
+        self.assertIn("describe-instance-types reported UnauthorizedOperation", str(raised.exception))
+        self.assertNotIn("aws-account-details", str(raised.exception))
+
+    def test_public_key_is_imported_and_used_by_generated_ec2_hosts(self):
+        algorithm = b"ssh-ed25519"
+        raw = len(algorithm).to_bytes(4, "big") + algorithm + (32).to_bytes(4, "big") + b"x" * 32
+        public_key = f"ssh-ed25519 {base64.b64encode(raw).decode()}"
+        request = OnboardingRequest(
+            **{**self.settings, "key_pair": None}, ssh_public_key=f"{public_key} operator-comment",
+        )
+        source = {"compute.tf": b'key_name = var.key_pair_name\n' * 3}
+        with patch("infrapilot.onboarding.snapshot", return_value=source):
+            files = terraform_files(Path("."), request, "payments-api-preview")
+        resource = hcl2.loads(files["bootstrap_key_pair.tf"].decode())["resource"][0]
+        self.assertEqual(resource["aws_key_pair"]["infrapilot_bootstrap"]["public_key"], public_key)
+        values = json.loads(files["terraform.tfvars.json"])
+        self.assertRegex(values["key_pair_name"], r"^payments-api-preview-bootstrap-[0-9a-f]{12}$")
+        self.assertEqual(files["compute.tf"].count(b"key_name = aws_key_pair.infrapilot_bootstrap.key_name"), 3)
+
+    def test_rejects_private_key_invalid_wire_data_and_two_key_sources(self):
+        private_key = "-----BEGIN OPENSSH PRIVATE KEY-----\nexample\n-----END OPENSSH PRIVATE KEY-----"
+        for value in (private_key, "ssh-ed25519 c2hvcnQ="):
+            with self.assertRaises(ValidationError):
+                OnboardingRequest(**{**self.settings, "key_pair": None}, ssh_public_key=value)
+        algorithm = b"ssh-ed25519"
+        raw = len(algorithm).to_bytes(4, "big") + algorithm + (32).to_bytes(4, "big") + b"x" * 32
+        with self.assertRaises(ValidationError):
+            OnboardingRequest(**self.settings, ssh_public_key=f"ssh-ed25519 {base64.b64encode(raw).decode()}")
 
     def test_generated_jenkins_ssh_is_scoped_to_controller_and_agents(self):
         request = OnboardingRequest(**self.settings)

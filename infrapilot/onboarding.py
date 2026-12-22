@@ -1,5 +1,7 @@
 """Render the reviewed DP platform sources as an offline onboarding bundle."""
 
+import base64
+import hashlib
 import io
 import json
 import os
@@ -61,6 +63,36 @@ class ExistingAnsible(ExistingSource):
     )
 
 
+def normalize_public_key(value):
+    """Accept one OpenSSH EC2 public key and drop its local comment."""
+    error = ValueError("Use one OpenSSH ssh-ed25519 or ssh-rsa public key.")
+    match = re.fullmatch(r"(ssh-ed25519|ssh-rsa)[ \t]+([A-Za-z0-9+/]+={0,2})(?:[ \t]+[^\r\n]*)?", value)
+    if not match:
+        raise error
+    algorithm, encoded = match.groups()
+    try:
+        data = base64.b64decode(encoded, validate=True)
+    except ValueError:
+        raise error from None
+    parts = []
+    while data and len(parts) < 3:
+        if len(data) < 4:
+            raise error
+        size = int.from_bytes(data[:4], "big")
+        if not size or size > len(data) - 4:
+            raise error
+        parts.append(data[4:4 + size])
+        data = data[4 + size:]
+    if data or not parts or parts[0] != algorithm.encode():
+        raise error
+    if algorithm == "ssh-ed25519":
+        if len(parts) != 2 or len(parts[1]) != 32:
+            raise error
+    elif len(parts) != 3 or not 2048 <= int.from_bytes(parts[2], "big").bit_length() <= 4096:
+        raise error
+    return f"{algorithm} {encoded}"
+
+
 class OnboardingRequest(BaseModel):
     model_config = ConfigDict(extra="forbid", strict=True, str_strip_whitespace=True)
 
@@ -75,6 +107,7 @@ class OnboardingRequest(BaseModel):
     state_bucket: str | None = Field(default=None, min_length=3, max_length=63, pattern=r"^[a-z0-9][a-z0-9-]*[a-z0-9]$")
     admin_cidr: str | None = Field(default=None, max_length=18)
     key_pair: str | None = Field(default=None, min_length=1, max_length=255)
+    ssh_public_key: str | None = Field(default=None, max_length=8192)
     ami_id: str | None = Field(default=None, pattern=r"^ami-[0-9a-f]{17}$")
     host_type: InstanceType = "t3.medium"
     build_agent_type: InstanceType | None = None
@@ -87,6 +120,11 @@ class OnboardingRequest(BaseModel):
     snyk_organization: str = Field(max_length=80, pattern=NAME)
     duration: int = Field(default=4, ge=1, le=24)
     artifactory: Artifactory | None = None
+
+    @field_validator("ssh_public_key")
+    @classmethod
+    def validate_public_key(cls, value):
+        return normalize_public_key(value) if value is not None else None
 
     @field_validator("admin_cidr")
     @classmethod
@@ -102,8 +140,10 @@ class OnboardingRequest(BaseModel):
     @model_validator(mode="after")
     def generated_source_inputs(self):
         if self.existing_terraform is None:
-            if any(value is None for value in (self.state_bucket, self.admin_cidr, self.key_pair)):
-                raise ValueError("Generated Terraform requires a state bucket, administration CIDR, and EC2 key pair.")
+            if self.state_bucket is None or self.admin_cidr is None:
+                raise ValueError("Generated Terraform requires a state bucket and administration CIDR.")
+            if (self.key_pair is None) == (self.ssh_public_key is None):
+                raise ValueError("Select an existing EC2 key pair or supply one SSH public key.")
             if self.az_a is None and self.az_b is None and self.region == DEFAULT_REGION:
                 self.az_a, self.az_b = "us-east-2a", "us-east-2b"
             validate_aws_zones(self.region, self.az_a, self.az_b)
@@ -142,6 +182,7 @@ TERRAFORM_NOTES = {
     "compute.tf": "Terraform provisions these EC2 instances and exports their assigned addresses.",
     "outputs.tf": "InfraPilot reads infrapilot_bootstrap after apply and passes it to Ansible.",
     "eks.tf": "Terraform provisions EKS. InfraPilot deploys verified app images with Helm.",
+    "bootstrap_key_pair.tf": "Terraform imports the SSH public key into EC2 during apply.",
     "jenkins_agent_ssh.tf": "The Jenkins controller launches both agents over private SSH.",
 }
 ANSIBLE_NOTES = {
@@ -201,6 +242,8 @@ def terraform_files(root, request, prefix):
                                     "ami                         = local.infrapilot_ec2_ami")
                 controller, marker, agent = body.partition('resource "aws_instance" "build_agent" {')
                 body = controller + marker + agent.replace("= var.instance_type", "= var.build_agent_instance_type", 1)
+                if request.ssh_public_key:
+                    body = body.replace("= var.key_pair_name", "= aws_key_pair.infrapilot_bootstrap.key_name")
             if path == "eks.tf":
                 body = body.replace('instance_types = [\n    "t3.medium"\n  ]',
                                     "instance_types = [var.eks_node_instance_type]")
@@ -248,11 +291,20 @@ variable "eks_node_instance_type" {
   to_port                      = 22
 }
 """
+    key_pair_name = request.key_pair
+    if request.ssh_public_key:
+        key_hash = hashlib.sha256(request.ssh_public_key.encode()).hexdigest()[:12]
+        key_pair_name = f"{prefix}-bootstrap-{key_hash}"
+        files["bootstrap_key_pair.tf"] = f"""resource "aws_key_pair" "infrapilot_bootstrap" {{
+  key_name   = var.key_pair_name
+  public_key = {json.dumps(request.ssh_public_key)}
+}}
+""".encode()
     files["terraform.tfvars.json"] = encoded_json({
         "aws_region": request.region, "environment": request.environment, "vpc_cidr": "10.0.0.0/16",
         "public_subnets": {request.az_a: "10.0.0.0/20", request.az_b: "10.0.32.0/20"},
         "private_subnets": {request.az_a: "10.0.16.0/20", request.az_b: "10.0.48.0/20"},
-        "admin_ip": request.admin_cidr, "key_pair_name": request.key_pair,
+        "admin_ip": request.admin_cidr, "key_pair_name": key_pair_name,
         "amazon_linux_ami_id": request.ami_id, "instance_type": request.host_type,
         "build_agent_instance_type": request.build_agent_type or request.host_type,
         "platform_ops_instance_type": request.ops_type,
@@ -385,8 +437,9 @@ reviewable plan using the selected directories:
     infrapilot bootstrap-plan --terraform-repo "{terraform_dir}" --ansible-repo "{ansible_dir}" --run-dir ./bootstrap-run --enable-eks
 
 Generated Terraform uses the selected region and two zones. Its state bucket
-and EC2 key pair must already exist in that account and region. Review the
-resolved EC2 image, target account, state and permissions before applying.
+must already exist in that account and region. It references the selected
+EC2 key pair or imports the supplied public key on apply. Review the resolved
+EC2 image, target account, state and permissions before applying.
 At apply time, provide the local SSH private key with `--ssh-key-file` and
 the local Ansible Vault password file with `--vault-password-file`. SSH
 authenticates Ansible to the EC2 instances. The Vault password lets Ansible

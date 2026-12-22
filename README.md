@@ -650,6 +650,28 @@ uses another workspace or backend configuration. Keep the run directory
 private and outside Git. Terraform plan files and backend configuration
 can contain sensitive data.
 
+Test the selected checkout's Ansible Vault before planning or applying:
+
+```sh
+infrapilot bootstrap-check-vault --ansible-repo ../dp-ansible \
+  --vault-password-file ~/.config/ansible/vault-pass
+```
+
+Open **Bootstrap secrets**, enter the Vault password and click **Test
+secrets access**. A Windows InfraPilot server runs the check in the default
+WSL distribution using its Python 3 and `ansible-vault`. Set
+`INFRAPILOT_WSL_DISTRO` before starting the server if your bootstrap
+checkout is in a different distribution. A Linux InfraPilot server runs
+the check locally.
+
+InfraPilot uses the Ansible source selected above to find
+`inventory/group_vars/all/vault.yml`. For generated Ansible, use an extracted
+bundle in the runner's home or Downloads directory, run InfraPilot from the
+bundle directory, or set `INFRAPILOT_BOOTSTRAP_ANSIBLE_REPO` to the generated
+checkout. Its project manifest must match the form.
+The browser test uses the entered password once. Bootstrap still uses
+its configured password source and checks it again before applying.
+
 For an authorized apply, configure the Jenkins HTTPS endpoint, job and
 credentials before invoking the following command. Use the SHA-256 printed
 by `bootstrap-plan` for the reviewed plan. Pass the SSH key or Vault password
@@ -755,24 +777,36 @@ templates. Its build stages publish the image by digest and archive
 evidence for InfraPilot to deploy. Bundle export runs locally without
 querying GitHub or AWS.
 
-The generated Terraform form defaults to Ohio and lets you select a region
-and two standard Availability Zones. **Load AWS regions** shows the enabled
-EC2 regions and account ID using the AWS CLI profile on the InfraPilot host.
-**Load zones and key pairs** reads choices for the entered region. These
-lookups require the AWS CLI and access to STS GetCallerIdentity and the EC2
-DescribeRegions, DescribeAvailabilityZones and DescribeKeyPairs APIs. The
-form also accepts manually entered names without calling AWS. Check that
-the region is permitted for your EKS deployment.
-Supply an existing state bucket and EC2 key pair in the selected region
-and a restricted administration CIDR. Ansible uses the local SSH private
-key path supplied with `bootstrap-apply --ssh-key-file`. The form only
-records the public EC2 key pair name.
+The generated Terraform form loads the enabled EC2 regions from the AWS CLI
+profile on the InfraPilot host. Selecting a region updates the Availability
+Zone and existing EC2 key pair dropdowns. Choose two standard zones in a
+region permitted for your EKS deployment. The lookups require the AWS CLI
+and access to EC2 DescribeRegions, DescribeAvailabilityZones and
+DescribeKeyPairs. The form shows the account returned by STS GetCallerIdentity.
+If the lookup fails, the Ohio preset can still be used for offline validation
+with a manually entered EC2 key pair name or a supplied public key.
+
+Select an existing EC2 key pair from AWS or type its registered name.
+Alternatively, select a local OpenSSH public key file (`.pub`) or paste an
+`ssh-ed25519` or `ssh-rsa` public key. The file and paste options add an EC2
+key-pair import to the generated Terraform. The bundle
+and any generated Terraform repository contain the public key. Bootstrap
+still takes the matching private key from the local path passed to
+`bootstrap-apply --ssh-key-file`. Supply an existing state bucket in the
+selected region and a restricted administration CIDR.
 By default, Terraform resolves the region’s Amazon Linux 2023 x86-64 AMI
 from the public Systems Manager parameter at plan time. The Terraform
 identity needs `ssm:GetParameter` for the lookup. An explicit custom AMI ID
-skips the lookup. Review the resolved instance AMI in the saved plan.
+skips the lookup. The AMI dropdown also lists recent standard Amazon
+Linux 2023 x86-64 releases in the selected AWS region, grouped by kernel.
+Picking a release pins that regional AMI ID in Terraform. Loading the list
+requires `ec2:DescribeImages`. Review the resolved instance AMI in the saved
+plan.
 Set instance types independently for the Jenkins controller, build agent,
-Platform Ops, and managed EKS nodes. **Load AWS instance types** uses
+Platform Ops, and managed EKS nodes using the four dropdowns. Each role
+offers preset sizes and a custom instance type entry. Opening **Compute
+settings** loads AWS offerings for the selected zones. **Refresh AWS compute
+choices** reloads the AMIs and instance types. The lookup uses
 `ec2:DescribeInstanceTypeOfferings` and `ec2:DescribeInstanceTypes` to find
 x86-64 virtualized On-Demand types with EBS root and ENA support. Jenkins
 and its build agent use the first zone, Platform Ops uses the second, and

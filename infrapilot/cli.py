@@ -121,6 +121,9 @@ def main():
     configure.add_argument("--ssh-key-file", type=Path)
     configure.add_argument("--vault-password-file", type=Path)
     commands.add_parser("bootstrap-check-jenkins", help="Check the configured Jenkins job without starting a build.")
+    vault_check = commands.add_parser("bootstrap-check-vault", help="Test access to the bootstrap Ansible Vault.")
+    vault_check.add_argument("--ansible-repo", type=Path, required=True)
+    vault_check.add_argument("--vault-password-file", type=Path)
     plan = commands.add_parser("bootstrap-plan", help="Create a saved Terraform plan for review.")
     plan.add_argument("--terraform-repo", type=Path, required=True)
     plan.add_argument("--ansible-repo", type=Path, required=True)
@@ -134,6 +137,16 @@ def main():
     apply.add_argument("--ssh-key-file", type=Path)
     apply.add_argument("--vault-password-file", type=Path)
     args = parser.parse_args()
+
+    if args.command == "bootstrap-check-vault":
+        from infrapilot.bootstrap_vault import verify_bootstrap_vault
+
+        try:
+            verify_bootstrap_vault(args.ansible_repo, args.vault_password_file)
+        except (OSError, ValueError) as error:
+            parser.exit(2, f"Vault check failed: {error}\n")
+        print("Vault unlocked.")
+        return
 
     if args.command in {"bootstrap-plan", "bootstrap-apply"}:
         from infrapilot.bootstrap_flow import apply_plan, create_plan

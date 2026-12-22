@@ -11,6 +11,7 @@ from pathlib import Path
 
 from infrapilot.bootstrap_configure import ansible_checkout, check_jenkins_ready, run_playbook
 from infrapilot.bootstrap_inventory import render_inventory_vars
+from infrapilot.bootstrap_vault import VAULT_EXAMPLE_PATH, VAULT_PATH, verify_bootstrap_vault
 from infrapilot.jenkins import jenkins_settings
 
 
@@ -114,6 +115,8 @@ def apply_plan(run_dir, approved_sha256, *, ssh_key_file=None, vault_password_fi
             for path in (ssh_key_file, vault_password_file):
                 if path is not None and not path.is_file():
                     raise ValueError(f"Required configuration file is missing: {path}")
+            if (checkout / VAULT_PATH).exists() or (checkout / VAULT_EXAMPLE_PATH).is_file():
+                verify_bootstrap_vault(checkout, vault_password_file)
 
         if stage == "planned":
             save_progress(directory, state, "applying", jenkins_job=job_url)

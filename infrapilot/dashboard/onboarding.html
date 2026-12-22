@@ -4,8 +4,9 @@
   <meta charset="utf-8">
   <meta name="viewport" content="width=device-width, initial-scale=1">
   <title>Set up a project · InfraPilot</title>
-  <link rel="stylesheet" href="/dashboard/assets/dashboard.css?v=onboarding-validation-1">
-  <script defer src="/dashboard/assets/onboarding.js?v=aws-compute-1"></script>
+  <link rel="stylesheet" href="/dashboard/assets/dashboard.css?v=aws-selectors-1">
+  <script defer src="/dashboard/assets/onboarding.js?v=regional-compute-2"></script>
+  <script defer src="/dashboard/assets/bootstrap-secrets.js?v=3"></script>
 </head>
 <body>
   <header class="top"><div class="wrap brand"><span class="mark" aria-hidden="true">IP</span> InfraPilot</div></header>
@@ -49,36 +50,77 @@
       <fieldset id="generated-terraform-fields">
         <legend>Generated Terraform settings</legend>
         <div class="create-fields">
-          <div><label for="region">AWS region</label><input id="region" name="region" list="aws-regions" value="us-east-2" maxlength="32" required></div>
-          <div><label for="az_a">First Availability Zone</label><input id="az_a" name="az_a" list="aws-zones" value="us-east-2a" maxlength="33" required></div>
-          <div><label for="az_b">Second Availability Zone</label><input id="az_b" name="az_b" list="aws-zones" value="us-east-2b" maxlength="33" required></div>
+          <div><label for="region">AWS region</label><select id="region" name="region" required><option value="us-east-2">us-east-2</option></select></div>
+          <div><label for="az_a">First Availability Zone</label><select id="az_a" name="az_a" required><option value="us-east-2a">us-east-2a</option></select></div>
+          <div><label for="az_b">Second Availability Zone</label><select id="az_b" name="az_b" required><option value="us-east-2b">us-east-2b</option></select></div>
           <div><label for="state_bucket">Existing S3 state bucket in this region</label><input id="state_bucket" name="state_bucket" required maxlength="63"></div>
           <div><label for="admin_cidr">Bootstrap workstation IPv4 CIDR</label><input id="admin_cidr" name="admin_cidr" required placeholder="203.0.113.42/32"></div>
-          <div><label for="key_pair">Existing EC2 key pair name</label><input id="key_pair" name="key_pair" list="aws-key-pairs" required maxlength="255"></div>
         </div>
+        <button type="button" id="refresh-aws-choices">Refresh AWS choices</button>
+        <p id="aws-options-status" role="status"></p>
 
-        <datalist id="aws-regions"></datalist>
-        <datalist id="aws-zones"></datalist>
-        <datalist id="aws-key-pairs"></datalist>
         <div class="create-fields">
-          <div><button type="button" id="load-aws-regions">Load AWS regions</button></div>
-          <div><button type="button" id="load-aws-options">Load zones and key pairs</button></div>
+          <div>
+            <label for="key_source">SSH key pair</label>
+            <select id="key_source" name="key_source">
+              <option value="existing">Select a key pair from AWS</option>
+              <option value="manual">Type an existing EC2 key pair name</option>
+              <option value="file">Choose a public key file (.pub)</option>
+              <option value="paste">Paste an SSH public key</option>
+            </select>
+          </div>
+          <div data-key-source="existing"><label for="key_pair">EC2 key pair name</label><select id="key_pair" name="key_pair" required><option value="">Select an EC2 key pair</option></select></div>
+          <div data-key-source="manual" hidden><label for="manual_key_pair">Registered EC2 key pair name</label><input id="manual_key_pair" name="manual_key_pair" maxlength="255" disabled></div>
+          <div data-key-source="file" hidden><label for="public-key-file">OpenSSH public key file</label><input id="public-key-file" type="file" accept=".pub,text/plain" disabled></div>
+          <div data-key-source="paste" hidden><label for="ssh_public_key">OpenSSH public key</label><textarea id="ssh_public_key" name="ssh_public_key" rows="3" maxlength="8192" placeholder="ssh-ed25519 AAAA…" disabled></textarea></div>
         </div>
-        <p id="aws-options-status" role="status">Use the AWS CLI profile on this host or enter the settings manually.</p>
+        <p id="registered-key-help">Use the key pair name registered in the selected AWS account and region.</p>
+        <p id="public-key-help" hidden>Use the public key only. Terraform imports it into EC2 during apply. Keep the private key on the bootstrap machine.</p>
 
-        <details>
+        <details id="compute-settings">
           <summary>Compute settings</summary>
           <div class="create-fields">
-            <div><label for="ami_id">Custom Amazon Linux 2023 AMI ID</label><input id="ami_id" name="ami_id" placeholder="Automatic Amazon Linux 2023 (x86-64)" maxlength="21"></div>
-            <div><label for="host_type">Jenkins controller instance type</label><input id="host_type" name="host_type" list="compute-first" value="t3.medium" maxlength="40" required></div>
-            <div><label for="build_agent_type">Jenkins build agent instance type</label><input id="build_agent_type" name="build_agent_type" list="compute-first" value="t3.medium" maxlength="40" required></div>
-            <div><label for="ops_type">Platform Ops instance type</label><input id="ops_type" name="ops_type" list="compute-second" value="t3.large" maxlength="40" required></div>
-            <div><label for="eks_node_type">EKS managed node instance type</label><input id="eks_node_type" name="eks_node_type" list="compute-both" value="t3.medium" maxlength="40" required></div>
+            <div>
+              <label for="ami_mode">EC2 Amazon Machine Image (AMI)</label>
+              <select id="ami_mode" name="ami_mode" required>
+                <option value="">Select an AMI for this region</option>
+                <option value="automatic" selected>Automatic Amazon Linux 2023 (x86-64)</option>
+                <optgroup id="regional-ami-options" label="Amazon Linux 2023 regional releases"></optgroup>
+                <option value="custom">Use a custom AMI ID</option>
+              </select>
+              <p id="ami-options-status" role="status"></p>
+              <div hidden><label for="ami_id">Custom Amazon Linux 2023 AMI ID</label><input id="ami_id" name="ami_id" placeholder="ami-…" maxlength="21" disabled></div>
+            </div>
+            <div>
+              <label for="host_type">Jenkins controller instance type</label>
+              <select id="host_type" name="host_type" data-compute-placement="first_zone" required>
+                <option value="t3.medium">t3.medium</option>
+              </select>
+              <div hidden><label for="host_type_manual">Custom Jenkins controller instance type</label><input id="host_type_manual" name="host_type_manual" placeholder="m6i.large" maxlength="40" disabled></div>
+            </div>
+            <div>
+              <label for="build_agent_type">Jenkins build agent instance type</label>
+              <select id="build_agent_type" name="build_agent_type" data-compute-placement="first_zone" required>
+                <option value="t3.medium">t3.medium</option>
+              </select>
+              <div hidden><label for="build_agent_type_manual">Custom Jenkins build agent instance type</label><input id="build_agent_type_manual" name="build_agent_type_manual" placeholder="m6i.large" maxlength="40" disabled></div>
+            </div>
+            <div>
+              <label for="ops_type">Platform Ops instance type</label>
+              <select id="ops_type" name="ops_type" data-compute-placement="second_zone" required>
+                <option value="t3.large">t3.large</option>
+              </select>
+              <div hidden><label for="ops_type_manual">Custom Platform Ops instance type</label><input id="ops_type_manual" name="ops_type_manual" placeholder="m6i.large" maxlength="40" disabled></div>
+            </div>
+            <div>
+              <label for="eks_node_type">EKS managed node instance type</label>
+              <select id="eks_node_type" name="eks_node_type" data-compute-placement="both_zones" required>
+                <option value="t3.medium">t3.medium</option>
+              </select>
+              <div hidden><label for="eks_node_type_manual">Custom EKS managed node instance type</label><input id="eks_node_type_manual" name="eks_node_type_manual" placeholder="m6i.large" maxlength="40" disabled></div>
+            </div>
           </div>
-          <datalist id="compute-first"></datalist>
-          <datalist id="compute-second"></datalist>
-          <datalist id="compute-both"></datalist>
-          <button type="button" id="load-compute-options">Load AWS instance types</button>
+          <button type="button" id="load-compute-options">Refresh AWS compute choices</button>
           <p id="compute-options-status" role="status"></p>
           <p>EC2 root disks use the template’s 30 GiB setting.</p>
         </details>
@@ -150,6 +192,16 @@
         <p id="publish-action-status" role="status"></p>
         <div id="publish-links"></div>
       </div>
+    </form>
+
+    <form id="bootstrap-secrets-form" class="panel create-panel">
+      <h2>Bootstrap secrets</h2>
+      <p>Test the Vault for the Ansible source selected above.</p>
+      <div class="create-fields">
+        <div><label for="vault_password">Ansible Vault password</label><input id="vault_password" name="password" type="password" maxlength="4096" autocomplete="off" required></div>
+      </div>
+      <button type="submit">Test secrets access</button>
+      <p id="bootstrap-secrets-status" role="status"></p>
     </form>
   </main>
 </body>

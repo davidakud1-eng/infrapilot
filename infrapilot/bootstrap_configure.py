@@ -8,6 +8,7 @@ from tempfile import TemporaryDirectory
 from urllib.parse import urlencode
 from urllib.request import build_opener
 
+from infrapilot.ansible_sources import ansible_checkout
 from infrapilot.bootstrap_inventory import render_inventory_vars
 from infrapilot.jenkins import RejectRedirects, get, jenkins_settings
 
@@ -29,14 +30,6 @@ def check_jenkins_ready(settings=None):
     if missing:
         raise ValueError(f"The Jenkins job does not declare {', '.join(sorted(missing))}.")
     return job_url
-
-
-def ansible_checkout(repo: Path) -> Path:
-    checkout = repo.resolve()
-    for path in ("ansible.cfg", "inventory/hosts-dev.yml", "playbooks/site.yml"):
-        if not (checkout / path).is_file():
-            raise ValueError(f"The dp-ansible checkout is missing {path}.")
-    return checkout
 
 
 def verify_platform_ops_address(expected: str):

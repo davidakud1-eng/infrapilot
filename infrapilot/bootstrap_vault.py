@@ -18,7 +18,7 @@ def verify_bootstrap_vault(repo, password_file=None, *, password=None):
         raise ValueError("Run the Vault check on your Linux or WSL bootstrap runner.")
     if password is not None and (not password or any(char in password for char in "\r\n\0")):
         raise ValueError("Enter a single-line Vault password.")
-    checkout = ansible_checkout(repo)
+    checkout = ansible_checkout(repo, playbook=None)
     vault = checkout / VAULT_PATH
     if not vault.is_file():
         raise ValueError(f"The Ansible Vault file is missing: {VAULT_PATH.as_posix()}.")

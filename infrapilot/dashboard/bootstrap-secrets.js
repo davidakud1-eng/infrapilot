@@ -1,9 +1,24 @@
 const secretsForm = document.querySelector("#bootstrap-secrets-form");
-const secretsButton = secretsForm.querySelector("button");
+const secretsButton = secretsForm.querySelector('button[type="submit"]');
 const secretsStatus = document.querySelector("#bootstrap-secrets-status");
 const sourceForm = document.querySelector("#onboarding-form");
 const vaultPassword = secretsForm.elements.password;
 let secretsRevision = 0;
+const secretsDialog = document.querySelector("#bootstrap-secrets-dialog");
+
+for (const button of document.querySelectorAll("[data-open-secrets]")) {
+  button.addEventListener("click", () => {
+    secretsDialog.showModal();
+    vaultPassword.focus();
+  });
+}
+for (const button of secretsDialog.querySelectorAll("[data-close-secrets]")) {
+  button.addEventListener("click", () => secretsDialog.close());
+}
+secretsDialog.addEventListener("close", () => {
+  vaultPassword.value = "";
+  clearSecretsStatus();
+});
 
 function clearSecretsStatus() {
   secretsRevision++;

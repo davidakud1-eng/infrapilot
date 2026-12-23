@@ -13,14 +13,19 @@ from pydantic import BaseModel, ConfigDict, Field, SecretStr
 
 from infrapilot import catalog
 from infrapilot.db import connect
-from infrapilot.github_onboarding import GitHubReviewRequest, review
+from infrapilot.github_connections import ConnectionName, GitHubSelection, public_connections
+from infrapilot.github_sources import SourceChoicesRequest, discover_sources
+from infrapilot.github_onboarding import GitHubReviewRequest, read_release_settings, review, use_connection
 from infrapilot.github_publish import ConfirmedPublish, PublishRequest, prepare, publish
 from infrapilot.onboarding import (
     AWS_REGION, AWS_ZONE, GITHUB_REPOSITORY, SLUG, ExistingSource, OnboardingRequest, bundle, validate_aws_zones,
 )
-from infrapilot.onboarding_aws import ami_options, enabled_regions, instance_type_options, regional_options
+from infrapilot.onboarding_aws import (
+    AWS_PROFILE_NAME, STATE_BUCKET_NAME, ami_options, aws_profiles, enabled_regions,
+    instance_type_options, regional_options, state_bucket_choices, verify_state_bucket,
+)
 from infrapilot.preview_access import NO_CACHE, read_preview
-from infrapilot.setup_validation import validate_setup
+from infrapilot.setup_validation import discover_jenkins_jobs, validate_setup
 from infrapilot.vault_wsl import check_vault_on_runner
 
 app = FastAPI(title="InfraPilot")
@@ -113,12 +118,46 @@ def onboarding_check_vault(settings: BootstrapVaultCheck, request: Request, resp
     return {"detail": "Vault unlocked."}
 
 
+AWSProfileQuery = Annotated[str | None, Query(pattern=AWS_PROFILE_NAME)]
+
+
+@app.post("/onboarding/aws-profiles")
+def onboarding_aws_profiles(request: Request, response: Response):
+    validate_onboarding_origin(request)
+    try:
+        profiles = aws_profiles()
+    except ValueError as error:
+        raise HTTPException(503, str(error)) from error
+    response.headers["Cache-Control"] = "no-store"
+    return {"profiles": profiles}
+
+
+@app.post("/onboarding/aws-state-buckets")
+def onboarding_aws_state_buckets(
+    request: Request, response: Response,
+    region: Annotated[str, Query(pattern=AWS_REGION, max_length=32)],
+    profile: AWSProfileQuery = None,
+    bucket: Annotated[str | None, Query(pattern=STATE_BUCKET_NAME)] = None,
+):
+    validate_onboarding_origin(request)
+    try:
+        if bucket is None:
+            result = state_bucket_choices(region, profile)
+        else:
+            result = verify_state_bucket(bucket, region, profile)
+    except ValueError as error:
+        raise HTTPException(422, str(error)) from error
+    response.headers["Cache-Control"] = "no-store"
+    return result
+
+
 @app.post("/onboarding/aws-options")
 def onboarding_aws_options(http_request: Request, response: Response,
-                           region: Annotated[str | None, Query(pattern=AWS_REGION, max_length=32)] = None):
+                           region: Annotated[str | None, Query(pattern=AWS_REGION, max_length=32)] = None,
+                           profile: AWSProfileQuery = None):
     validate_onboarding_origin(http_request)
     try:
-        result = enabled_regions() if region is None else regional_options(region)
+        result = enabled_regions(profile) if region is None else regional_options(region, profile)
     except ValueError as error:
         raise HTTPException(503, str(error)) from error
     response.headers["Cache-Control"] = "no-store"
@@ -129,10 +168,11 @@ def onboarding_aws_options(http_request: Request, response: Response,
 def onboarding_aws_amis(
     request: Request, response: Response,
     region: Annotated[str, Query(pattern=AWS_REGION, max_length=32)],
+    profile: AWSProfileQuery = None,
 ):
     validate_onboarding_origin(request)
     try:
-        result = ami_options(region)
+        result = ami_options(region, profile)
     except ValueError as error:
         raise HTTPException(503, str(error)) from error
     response.headers["Cache-Control"] = "no-store"
@@ -145,6 +185,7 @@ def onboarding_aws_instance_types(
     region: Annotated[str, Query(pattern=AWS_REGION, max_length=32)],
     az_a: Annotated[str, Query(pattern=AWS_ZONE, max_length=33)],
     az_b: Annotated[str, Query(pattern=AWS_ZONE, max_length=33)],
+    profile: AWSProfileQuery = None,
 ):
     validate_onboarding_origin(http_request)
     try:
@@ -152,18 +193,70 @@ def onboarding_aws_instance_types(
     except ValueError as error:
         raise HTTPException(422, str(error)) from error
     try:
-        result = instance_type_options(region, az_a, az_b)
+        result = instance_type_options(region, az_a, az_b, profile)
     except ValueError as error:
         raise HTTPException(503, str(error)) from error
     response.headers["Cache-Control"] = "no-store"
     return result
 
 
+@app.post("/onboarding/github-connections")
+def onboarding_github_connections(request: Request, response: Response):
+    validate_onboarding_origin(request)
+    try:
+        choices = public_connections()
+    except ValueError as error:
+        raise HTTPException(422, str(error)) from error
+    response.headers["Cache-Control"] = "no-store"
+    return {"connections": choices}
+
+
+@app.post("/onboarding/github-connection")
+def onboarding_github_connection(name: ConnectionName, request: Request, response: Response):
+    validate_onboarding_origin(request)
+    try:
+        with use_connection(check_name=name) as identity:
+            result = identity
+    except ValueError as error:
+        raise HTTPException(422, str(error)) from error
+    response.headers["Cache-Control"] = "no-store"
+    return result
+
+
+@app.post("/onboarding/source-choices")
+def onboarding_source_choices(settings: SourceChoicesRequest, request: Request, response: Response):
+    validate_onboarding_origin(request)
+    try:
+        with use_connection(settings.github_connection):
+            result = discover_sources(settings)
+    except ValueError as error:
+        raise HTTPException(422, str(error)) from error
+    response.headers["Cache-Control"] = "no-store"
+    return result
+
+
+@app.post("/onboarding/release-settings")
+def onboarding_release_settings(
+    request: Request, response: Response,
+    repository: Annotated[str, Query(pattern=GITHUB_REPOSITORY, max_length=181)],
+    connection: GitHubSelection | None = None,
+):
+    validate_onboarding_origin(request)
+    try:
+        with use_connection(connection):
+            settings = read_release_settings(repository)
+    except ValueError as error:
+        raise HTTPException(422, str(error)) from error
+    response.headers["Cache-Control"] = "no-store"
+    return settings
+
+
 @app.post("/onboarding/github-review")
 def onboarding_github_review(request: GitHubReviewRequest, http_request: Request, response: Response):
     validate_onboarding_origin(http_request)
     try:
-        result = review(request)
+        with use_connection(request.github_connection):
+            result = review(request)
     except ValueError as error:
         raise HTTPException(503, str(error)) from error
     response.headers["Cache-Control"] = "no-store"
@@ -174,7 +267,8 @@ def onboarding_github_review(request: GitHubReviewRequest, http_request: Request
 def onboarding_github_publish_preview(request: PublishRequest, http_request: Request, response: Response):
     validate_onboarding_origin(http_request)
     try:
-        result = prepare(request)
+        with use_connection(request.settings.github_connection):
+            result = prepare(request)
     except ValueError as error:
         raise HTTPException(409, str(error)) from error
     response.headers["Cache-Control"] = "no-store"
@@ -185,11 +279,32 @@ def onboarding_github_publish_preview(request: PublishRequest, http_request: Req
 def onboarding_github_publish(request: ConfirmedPublish, http_request: Request, response: Response):
     validate_onboarding_origin(http_request)
     try:
-        result = publish(request)
+        with use_connection(request.settings.github_connection):
+            result = publish(request)
     except ValueError as error:
         raise HTTPException(409, str(error)) from error
     response.headers["Cache-Control"] = "no-store"
     return result
+
+
+class JenkinsJobChoices(BaseModel):
+    model_config = ConfigDict(extra="forbid", strict=True, str_strip_whitespace=True)
+
+    repository: str = Field(max_length=181, pattern=GITHUB_REPOSITORY)
+    existing_ansible: ExistingSource
+    github_connection: GitHubSelection | None = None
+
+
+@app.post("/onboarding/jenkins-job-choices")
+def onboarding_jenkins_job_choices(settings: JenkinsJobChoices, request: Request, response: Response):
+    validate_onboarding_origin(request)
+    try:
+        with use_connection(settings.github_connection):
+            jobs = discover_jenkins_jobs(settings.existing_ansible, settings.repository)
+    except ValueError as error:
+        raise HTTPException(422, str(error)) from error
+    response.headers["Cache-Control"] = "no-store"
+    return {"jobs": jobs}
 
 
 @app.post("/onboarding/validate")
@@ -197,7 +312,11 @@ def onboarding_validate(request: OnboardingRequest, http_request: Request, respo
                         target: Literal["github", "bundle"] = "github"):
     validate_onboarding_origin(http_request)
     try:
-        checks = validate_setup(request, target)
+        if request.existing_pipeline_path:
+            with use_connection(request.github_connection):
+                checks = validate_setup(request, target)
+        else:
+            checks = validate_setup(request, target)
     except ValueError as error:
         raise HTTPException(503, str(error)) from error
     response.headers["Cache-Control"] = "no-store"

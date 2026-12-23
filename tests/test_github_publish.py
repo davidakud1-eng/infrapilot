@@ -1,3 +1,4 @@
+import base64
 import io
 import itertools
 import unittest
@@ -69,11 +70,15 @@ class FakeGitHub:
             return GitHubResponse(200, {"commit": {"sha": refs["main"]}})
         if tail.startswith("contents/"):
             head = query.split("=")[-1]
-            files = self.trees[self.commits[head]["tree"]["sha"]]
+            files = self.trees[self.commits[refs.get(head, head)]["tree"]["sha"]]
             name = tail.removeprefix("contents/")
             if name not in files:
                 return GitHubResponse(404, {})
-            return GitHubResponse(200, {"sha": flow.blob_sha(files[name].encode())})
+            content = files[name].encode()
+            return GitHubResponse(200, {
+                "sha": flow.blob_sha(content), "encoding": "base64",
+                "content": base64.b64encode(content).decode(),
+            })
         if tail.startswith("git/ref/heads/"):
             head = refs.get(tail.removeprefix("git/ref/heads/"))
             return GitHubResponse(200, {"object": {"sha": head}}) if head else GitHubResponse(404, {})
@@ -157,6 +162,29 @@ class GitHubPublishTest(unittest.TestCase):
     def confirm(self, plan):
         return flow.publish(flow.ConfirmedPublish.model_validate({**self.inputs, "approval": plan["approval"]}))
 
+    def test_reused_pipeline_can_publish_platform_repositories_without_app_push_access(self):
+        path = "ci/Jenkinsfile"
+        metadata = self.github.create_repo("owner/app", "Existing app", {path: """
+            parameters {
+                string(name: 'GIT_COMMIT')
+                string(name: 'INFRAPILOT_RUN_ID')
+            }
+            archiveArtifacts(
+                artifacts: 'infrapilot-build-report.json'
+            )
+        """})
+        metadata["permissions"]["push"] = False
+        self.inputs["settings"]["existing_pipeline_path"] = path
+        plan = self.prepare()
+        self.assertEqual(plan["pipeline_path"], path)
+        self.assertFalse(plan["creates_pull_request"])
+        self.assertEqual(plan["diff"], "")
+        self.assertEqual(self.github.writes, [])
+        result = self.confirm(plan)
+        self.assertEqual(len(result["repositories"]), 2)
+        self.assertIsNone(result["pull_request"])
+        self.assertTrue(all(not endpoint.startswith("repos/owner/app/") for endpoint, _, _ in self.github.writes))
+
     def test_confirmed_publish_preserves_main_and_can_be_retried(self):
         initial = self.github.repos["owner/app"]["refs"]["main"]
         plan = self.prepare()
@@ -197,6 +225,14 @@ class GitHubPublishTest(unittest.TestCase):
         self.inputs["settings"].pop("duration")
         self.github.repos["owner/app"]["info"]["visibility"] = "private"
         with self.assertRaisesRegex(ValueError, "visibility changed"):
+            self.confirm(plan)
+        self.assertEqual(self.github.writes, [])
+
+    def test_approval_cannot_change_connection_with_the_same_github_login(self):
+        self.inputs["settings"]["github_connection"] = {"name": "preview", "login": "owner"}
+        plan = self.prepare()
+        self.inputs["settings"]["github_connection"] = {"name": "another", "login": "owner"}
+        with self.assertRaisesRegex(ValueError, "expired or its inputs changed"):
             self.confirm(plan)
         self.assertEqual(self.github.writes, [])
 

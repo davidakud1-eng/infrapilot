@@ -110,11 +110,14 @@ def main():
     bootstrap.add_argument("terraform_output", type=Path)
     bootstrap.add_argument("--out", type=Path, help="Write a new UTF-8 JSON file instead of printing.")
     bootstrap.add_argument("--require-eks", action="store_true", help="Reject output for an infrastructure-only plan.")
+    from infrapilot.ansible_sources import BOOTSTRAP_PLAYBOOK
+
     configure = commands.add_parser(
         "bootstrap-configure", help="Preview the DP Ansible targets, or configure them with explicit execution.",
     )
     configure.add_argument("terraform_output", type=Path)
     configure.add_argument("--ansible-repo", type=Path, required=True)
+    configure.add_argument("--ansible-playbook", default=BOOTSTRAP_PLAYBOOK, help="YAML path relative to the Ansible root.")
     configure.add_argument("--require-eks", action="store_true")
     configure.add_argument("--inventory", choices=("dev", "prod"), default="dev")
     configure.add_argument("--execute", action="store_true")
@@ -127,6 +130,7 @@ def main():
     plan = commands.add_parser("bootstrap-plan", help="Create a saved Terraform plan for review.")
     plan.add_argument("--terraform-repo", type=Path, required=True)
     plan.add_argument("--ansible-repo", type=Path, required=True)
+    plan.add_argument("--ansible-playbook", default=BOOTSTRAP_PLAYBOOK, help="YAML path relative to the Ansible root.")
     plan.add_argument("--run-dir", type=Path, required=True)
     plan.add_argument("--workspace", default="default")
     plan.add_argument("--backend-config", type=Path)
@@ -155,7 +159,7 @@ def main():
             if args.command == "bootstrap-plan":
                 state = create_plan(
                     args.terraform_repo, args.ansible_repo, args.run_dir, workspace=args.workspace,
-                    backend_config=args.backend_config, enable_eks=args.enable_eks,
+                    backend_config=args.backend_config, enable_eks=args.enable_eks, playbook=args.ansible_playbook,
                 )
             else:
                 state = apply_plan(
@@ -192,7 +196,7 @@ def main():
             else:
                 job_url = configure_from_output(
                     args.terraform_output, args.ansible_repo,
-                    execute=args.execute, require_eks=args.require_eks, inventory=args.inventory,
+                    execute=args.execute, require_eks=args.require_eks, inventory=args.inventory, playbook=args.ansible_playbook,
                     ssh_key_file=args.ssh_key_file, vault_password_file=args.vault_password_file,
                 )
         except subprocess.CalledProcessError as error:

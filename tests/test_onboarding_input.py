@@ -10,8 +10,16 @@ from zipfile import ZipFile
 import hcl2
 from pydantic import ValidationError
 
-from infrapilot.onboarding import ANSIBLE_NOTES, TERRAFORM_NOTES, OnboardingRequest, bundle, project_comments, terraform_files
+from infrapilot.onboarding import ANSIBLE_NOTES, TERRAFORM_NOTES, OnboardingRequest, ansible_files, bundle, project_comments, terraform_files
 from infrapilot.onboarding_aws import ami_options, aws_json, instance_type_options
+
+
+EKS_SCALING = b"""  scaling_config {
+    desired_size = 2
+    min_size     = 1
+    max_size     = 2
+  }
+"""
 
 
 class OnboardingInputTest(unittest.TestCase):
@@ -57,6 +65,36 @@ class OnboardingInputTest(unittest.TestCase):
             with self.subTest(source=source), self.assertRaises(ValidationError):
                 OnboardingRequest.model_validate(missing_source)
 
+    def test_generated_ansible_uses_selected_job_without_renaming_repository(self):
+        from infrapilot.setup_validation import yaml_mapping
+
+        request = OnboardingRequest(**self.settings, generated_jenkins_job="Payments-Build")
+        self.assertEqual(OnboardingRequest(**self.settings).jenkins_job, self.settings["name"])
+        fixture = {
+            "inventory/group_vars/all/hosts.yml": b"",
+            "inventory/hosts-dev.yml": b"",
+            "playbooks/platform_ops.yml": b"",
+            "roles/jenkins/defaults/main.yml": (
+                b'jenkins_pipeline_jobs:\n  - name: "original"\n'
+                b'# ==========================================================\n'
+            ),
+            "roles/jenkins/templates/jobs/pipeline-job.xml.j2": b"",
+            "roles/jenkins/templates/casc/20-credentials.yaml.j2": b"",
+        }
+        with patch("infrapilot.onboarding.snapshot", return_value=fixture):
+            files = ansible_files(Path("."), request)
+        jobs = yaml_mapping(files["roles/jenkins/defaults/main.yml"].decode())["jenkins_pipeline_jobs"]
+        self.assertEqual(jobs, [{
+            "name": "Payments-Build",
+            "repository_url": "https://github.com/company/payments-api.git",
+            "infrapilot_parameters": True,
+        }])
+
+    def test_generated_job_requires_one_top_level_name(self):
+        for name in ("folder/job", "name with spaces", "job?other=x", "../job"):
+            with self.subTest(name=name), self.assertRaises(ValidationError):
+                OnboardingRequest(**self.settings, generated_jenkins_job=name)
+
     def test_existing_source_paths_cannot_leave_the_checkout(self):
         for directory in ("../preview", "platform/../preview", "/tmp/preview"):
             with self.subTest(directory=directory), self.assertRaises(ValidationError):
@@ -84,7 +122,7 @@ class OnboardingInputTest(unittest.TestCase):
                 b'ami                         = var.amazon_linux_ami_id\n'
                 b'subnet_id = aws_subnet.public["us-east-2b"].id\n'
             ),
-            "eks.tf": b'subnet_ids = [aws_subnet.private["us-east-2a"].id, aws_subnet.private["us-east-2b"].id]\n',
+            "eks.tf": b'subnet_ids = [aws_subnet.private["us-east-2a"].id, aws_subnet.private["us-east-2b"].id]\n' + EKS_SCALING,
         }
         with patch("infrapilot.onboarding.snapshot", return_value=source):
             files = terraform_files(Path("."), request, "payments-api-preview")
@@ -109,7 +147,7 @@ class OnboardingInputTest(unittest.TestCase):
                 b'resource "aws_instance" "build_agent" {\n  instance_type = var.instance_type\n}\n'
                 b'resource "aws_instance" "platform_ops" {\n  instance_type = var.platform_ops_instance_type\n}\n'
             ),
-            "eks.tf": b'instance_types = [\n    "t3.medium"\n  ]\n',
+            "eks.tf": b'instance_types = [\n    "t3.medium"\n  ]\n' + EKS_SCALING,
         }
         for build_agent in ("m6i.xlarge", None):
             with self.subTest(build_agent=build_agent):
@@ -128,6 +166,35 @@ class OnboardingInputTest(unittest.TestCase):
                 self.assertIn(b'"build_agent" {\n  instance_type = var.build_agent_instance_type', files["compute.tf"])
                 self.assertIn(b'"platform_ops" {\n  instance_type = var.platform_ops_instance_type', files["compute.tf"])
                 self.assertIn(b"instance_types = [var.eks_node_instance_type]", files["eks.tf"])
+
+    def test_eks_node_scaling_preserves_defaults_and_renders_selected_counts(self):
+        default = OnboardingRequest(**self.settings)
+        self.assertEqual(default.eks_node_scaling.model_dump(), {"minimum": 1, "desired": 2, "maximum": 2})
+
+        counts = {"minimum": 0, "desired": 3, "maximum": 5}
+        request = OnboardingRequest(**self.settings, eks_node_scaling=counts)
+        with patch("infrapilot.onboarding.snapshot", return_value={"eks.tf": EKS_SCALING}):
+            files = terraform_files(Path("."), request, "payments-api-preview")
+        self.assertEqual(json.loads(files["terraform.tfvars.json"])["eks_node_scaling"], counts)
+        config = hcl2.loads(files["eks.tf"].decode())["scaling_config"][0]
+        self.assertEqual(config, {
+            "desired_size": "${var.eks_node_scaling.desired}",
+            "min_size": "${var.eks_node_scaling.minimum}",
+            "max_size": "${var.eks_node_scaling.maximum}",
+        })
+        options = hcl2.loads(files["compute_options.tf"].decode())["variable"]
+        self.assertEqual(options[-1]["eks_node_scaling"]["default"], default.eks_node_scaling.model_dump())
+
+    def test_eks_node_scaling_rejects_invalid_counts(self):
+        for counts in (
+            {"minimum": 3, "desired": 2, "maximum": 4},
+            {"minimum": 1, "desired": 3, "maximum": 2},
+            {"minimum": 0, "desired": 0, "maximum": 2},
+            {"minimum": -1, "desired": 2, "maximum": 2},
+            {"minimum": 1, "desired": 1.5, "maximum": 2},
+        ):
+            with self.subTest(counts=counts), self.assertRaises(ValidationError):
+                OnboardingRequest(**self.settings, eks_node_scaling=counts)
 
     def test_ami_choices_keep_recent_standard_releases_per_kernel(self):
         images = [
@@ -254,14 +321,14 @@ class OnboardingInputTest(unittest.TestCase):
     def test_generated_comments_name_the_target_and_leave_settings_intact(self):
         request = OnboardingRequest.model_validate({**self.settings, "name": "dp-payments"})
         terraform = {
-            "eks.tf": b'# DP EKS\n# dp-eks-cluster\nresource "aws_eks_cluster" "dp_cluster" {}\n',
+            "eks.tf": b'# DP EKS\n# dp-eks-cluster\nresource "aws_eks_cluster" "dp_cluster" {}\n' + EKS_SCALING,
         }
         ansible = {"inventory/hosts-dev.yml": b'---\r\n# DP DevSecOps Platform Inventory\r\nall: {}\r\n'}
         project_comments(terraform, request, "Terraform", TERRAFORM_NOTES)
         project_comments(ansible, request, "Ansible", ANSIBLE_NOTES)
         self.assertIn(b"# dp-payments-preview-eks-cluster\n", terraform["eks.tf"])
         self.assertIn(b'# Terraform component for company/payments-api.\n', terraform["eks.tf"])
-        self.assertIn(b'resource "aws_eks_cluster" "dp_cluster" {}\n', terraform["eks.tf"])
+        self.assertIn(b'resource "aws_eks_cluster" "dp_cluster" {}\n' + EKS_SCALING, terraform["eks.tf"])
         inventory = ansible["inventory/hosts-dev.yml"]
         self.assertTrue(inventory.startswith(b"---\r\n# Generated by InfraPilot"))
         self.assertIn(b"current public and private addresses from Terraform", inventory)

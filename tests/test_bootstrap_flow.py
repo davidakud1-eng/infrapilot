@@ -76,6 +76,18 @@ class BootstrapFlowTest(unittest.TestCase):
         flow.apply_plan(self.run, digest)
         self.assertEqual(len(self.events), 6)
 
+    def test_plan_uses_selected_playbook_after_apply(self):
+        playbook = "playbooks/preview.yml"
+        (self.root / playbook).touch()
+        (self.root / "playbooks/site.yml").unlink()
+        plan = flow.create_plan(
+            self.root, self.root, self.run, workspace="default", backend_config=None,
+            enable_eks=True, playbook=playbook,
+        )
+        self.assertEqual(plan["ansible_playbook"], playbook)
+        self.assertEqual(flow.apply_plan(self.run, plan["plan_sha256"])["stage"], "ready")
+        self.assertEqual(flow.run_playbook.call_args.kwargs["playbook"], playbook)
+
     def test_failed_vault_check_leaves_plan_ready_to_retry(self):
         digest = self.plan()
         vault = self.root / flow.VAULT_PATH

@@ -9,7 +9,8 @@ import subprocess
 from contextlib import contextmanager
 from pathlib import Path
 
-from infrapilot.bootstrap_configure import ansible_checkout, check_jenkins_ready, run_playbook
+from infrapilot.ansible_sources import BOOTSTRAP_PLAYBOOK, ansible_checkout
+from infrapilot.bootstrap_configure import check_jenkins_ready, run_playbook
 from infrapilot.bootstrap_inventory import render_inventory_vars
 from infrapilot.bootstrap_vault import VAULT_EXAMPLE_PATH, VAULT_PATH, verify_bootstrap_vault
 from infrapilot.jenkins import jenkins_settings
@@ -58,7 +59,8 @@ def terraform(directory, state, *arguments, capture=False):
     return result.stdout
 
 
-def create_plan(terraform_repo, ansible_repo, run_dir, *, workspace, backend_config, enable_eks):
+def create_plan(terraform_repo, ansible_repo, run_dir, *, workspace, backend_config, enable_eks,
+                playbook=BOOTSTRAP_PLAYBOOK):
     if os.name != "posix":
         raise ValueError("Run bootstrap from Linux or WSL.")
     terraform_repo = terraform_repo.resolve()
@@ -72,7 +74,8 @@ def create_plan(terraform_repo, ansible_repo, run_dir, *, workspace, backend_con
 
     state = {
         "terraform_repo": str(terraform_repo),
-        "ansible_repo": str(ansible_checkout(ansible_repo)),
+        "ansible_repo": str(ansible_checkout(ansible_repo, playbook)),
+        "ansible_playbook": playbook,
         "workspace": workspace, "enable_eks": enable_eks,
     }
     directory = run_dir.resolve()
@@ -104,7 +107,8 @@ def apply_plan(run_dir, approved_sha256, *, ssh_key_file=None, vault_password_fi
         if stage == "ready":
             return state
 
-        checkout = ansible_checkout(Path(state["ansible_repo"]))
+        playbook = state.get("ansible_playbook", BOOTSTRAP_PLAYBOOK)
+        checkout = ansible_checkout(Path(state["ansible_repo"]), playbook)
         settings = jenkins_settings()
         job_url = settings[1]
         if state.get("jenkins_job", job_url) != job_url:
@@ -133,7 +137,7 @@ def apply_plan(run_dir, approved_sha256, *, ssh_key_file=None, vault_password_fi
             temporary.replace(output)
             run_playbook(
                 output, checkout, execute=True, require_eks=state["enable_eks"],
-                ssh_key_file=ssh_key_file, vault_password_file=vault_password_file,
+                ssh_key_file=ssh_key_file, vault_password_file=vault_password_file, playbook=playbook,
             )
             save_progress(directory, state, "ansible_configured")
 

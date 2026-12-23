@@ -1,8 +1,9 @@
+import base64
 import subprocess
 import unittest
 from unittest.mock import Mock, patch
 
-from infrapilot.github_onboarding import GitHubResponse, GitHubReviewRequest, get_from_github, review
+from infrapilot.github_onboarding import GitHubResponse, GitHubReviewRequest, get_from_github, read_release_settings, review
 
 COMMIT = "a" * 40
 TREE = "b" * 40
@@ -41,6 +42,30 @@ class GitHubOnboardingTest(unittest.TestCase):
         self.assertEqual((app["action"], app["branch"]), ("pull_request", "main"))
         self.assertIn("already exists", app["checks"][-1]["detail"])
         self.assertEqual(result["owner_checks"][0]["status"], "review")
+
+    @patch.dict("os.environ", {"INFRAPILOT_SNYK_ORGANIZATION": "runner-default"})
+    def test_release_settings_reads_literal_values_without_returning_credentials(self):
+        files = {
+            "pom.xml": "<!-- <sonar.projectKey>obsolete</sonar.projectKey> -->",
+            "Jenkinsfile": """
+                sh 'mvn sonar:sonar -Dsonar.projectKey=company_api -Dsonar.organization=company'
+                snykSecurity(organisation: 'app-team', snykTokenId: 'example-id')
+            """,
+        }
+
+        def get(path):
+            name = path.split("/contents/")[1].split("?")[0]
+            if name not in files:
+                return GitHubResponse(404, {})
+            return GitHubResponse(200, {
+                "encoding": "base64", "content": base64.b64encode(files[name].encode()).decode(),
+            })
+
+        self.assertEqual(read_release_settings("company/payments-api", get), {
+            "sonar_project": "company_api", "sonar_organization": "company", "snyk_organization": "app-team",
+        })
+        del files["Jenkinsfile"]
+        self.assertEqual(read_release_settings("company/payments-api", get), {"snyk_organization": "runner-default"})
 
     def test_name_collision_missing_files_and_missing_app_access_are_blocking(self):
         self.responses["repos/company/payments-api-ansible"] = GitHubResponse(200, {})

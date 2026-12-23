@@ -16,6 +16,10 @@ from zipfile import ZIP_DEFLATED, ZipFile
 
 from pydantic import BaseModel, ConfigDict, Field, field_validator, model_validator
 
+from infrapilot.ansible_sources import BOOTSTRAP_PLAYBOOK, PLAYBOOK_PATH
+from infrapilot.github_connections import GitHubSelection
+from infrapilot.onboarding_aws import AWS_ACCOUNT_ID, STATE_BUCKET_NAME
+
 SOURCES = {
     "dp-platform-infra": "98f24c34a0decf8ebc2793ec91cfc4b15442c2ee",
     "dp-ansible": "6f19fc4c00e7ed680dd39bdf12cfa04ff10f8f7b",
@@ -23,6 +27,9 @@ SOURCES = {
 SLUG = r"^[a-z][a-z0-9]*(?:-[a-z0-9]+)*$"
 NAME = r"^[a-zA-Z0-9][a-zA-Z0-9_.-]*$"
 GITHUB_REPOSITORY = r"^[a-zA-Z0-9_-]+/[a-zA-Z0-9][a-zA-Z0-9_.-]*$"
+PIPELINE_FILE = r"^[a-zA-Z0-9_][a-zA-Z0-9_.-]*(?:/[a-zA-Z0-9_][a-zA-Z0-9_.-]*)*$"
+ExistingPipelinePath = Annotated[str, Field(max_length=180, pattern=PIPELINE_FILE)]
+SONAR_KEY = r"^[a-zA-Z0-9][a-zA-Z0-9_.:-]*$"
 AWS_REGION = r"^[a-z]{2}-[a-z]+-[0-9]+$"
 AWS_ZONE = r"^[a-z]{2}-[a-z]+-[0-9]+[a-z]$"
 DEFAULT_REGION = "us-east-2"
@@ -56,10 +63,14 @@ class ExistingSource(BaseModel):
     )
 
 
+JENKINS_JOB_PATH = r"^[a-zA-Z0-9_-][a-zA-Z0-9_. -]*(?:/[a-zA-Z0-9_-][a-zA-Z0-9_. -]*)*$"
+
+
 class ExistingAnsible(ExistingSource):
+    playbook: str | None = Field(default=None, max_length=180, pattern=PLAYBOOK_PATH)
     jenkins_job: str = Field(
         max_length=180,
-        pattern=r"^[a-zA-Z0-9_-][a-zA-Z0-9_. -]*(?:/[a-zA-Z0-9_-][a-zA-Z0-9_. -]*)*$",
+        pattern=JENKINS_JOB_PATH,
     )
 
 
@@ -93,6 +104,20 @@ def normalize_public_key(value):
     return f"{algorithm} {encoded}"
 
 
+class EKSNodeScaling(BaseModel):
+    model_config = ConfigDict(extra="forbid", strict=True)
+
+    minimum: int = Field(default=1, ge=0)
+    desired: int = Field(default=2, ge=1)
+    maximum: int = Field(default=2, ge=1)
+
+    @model_validator(mode="after")
+    def validate_order(self):
+        if not self.minimum <= self.desired <= self.maximum:
+            raise ValueError("EKS node counts must satisfy minimum ≤ desired ≤ maximum.")
+        return self
+
+
 class OnboardingRequest(BaseModel):
     model_config = ConfigDict(extra="forbid", strict=True, str_strip_whitespace=True)
 
@@ -101,10 +126,14 @@ class OnboardingRequest(BaseModel):
     environment: str = Field(max_length=20, pattern=SLUG)
     existing_terraform: ExistingSource | None = None
     existing_ansible: ExistingAnsible | None = None
+    generated_jenkins_job: str | None = Field(
+        default=None, max_length=180, pattern=r"^[A-Za-z0-9_][A-Za-z0-9_.-]*$",
+    )
     region: str = Field(default=DEFAULT_REGION, max_length=32, pattern=AWS_REGION)
     az_a: str | None = Field(default=None, max_length=33, pattern=AWS_ZONE)
     az_b: str | None = Field(default=None, max_length=33, pattern=AWS_ZONE)
-    state_bucket: str | None = Field(default=None, min_length=3, max_length=63, pattern=r"^[a-z0-9][a-z0-9-]*[a-z0-9]$")
+    state_bucket: str | None = Field(default=None, pattern=STATE_BUCKET_NAME)
+    aws_account: str | None = Field(default=None, pattern=AWS_ACCOUNT_ID)
     admin_cidr: str | None = Field(default=None, max_length=18)
     key_pair: str | None = Field(default=None, min_length=1, max_length=255)
     ssh_public_key: str | None = Field(default=None, max_length=8192)
@@ -113,11 +142,14 @@ class OnboardingRequest(BaseModel):
     build_agent_type: InstanceType | None = None
     ops_type: InstanceType = "t3.large"
     eks_node_type: InstanceType = "t3.medium"
+    eks_node_scaling: EKSNodeScaling = Field(default_factory=EKSNodeScaling)
     dockerhub_repository: str = Field(max_length=120, pattern=r"^[a-z0-9]+(?:[._-][a-z0-9]+)*/[a-z0-9]+(?:[._-][a-z0-9]+)*$")
     dockerhub_username: str | None = Field(default=None, max_length=80, pattern=r"^[a-z0-9][a-z0-9_-]*$")
-    sonar_project: str = Field(max_length=100, pattern=r"^[a-zA-Z0-9][a-zA-Z0-9_.:-]*$")
-    sonar_organization: str = Field(max_length=80, pattern=NAME)
-    snyk_organization: str = Field(max_length=80, pattern=NAME)
+    existing_pipeline_path: ExistingPipelinePath | None = None
+    github_connection: GitHubSelection | None = None
+    sonar_project: str | None = Field(default=None, max_length=100, pattern=SONAR_KEY)
+    sonar_organization: str | None = Field(default=None, max_length=80, pattern=NAME)
+    snyk_organization: str | None = Field(default=None, max_length=80, pattern=NAME)
     duration: int = Field(default=4, ge=1, le=24)
     artifactory: Artifactory | None = None
 
@@ -125,6 +157,13 @@ class OnboardingRequest(BaseModel):
     @classmethod
     def validate_public_key(cls, value):
         return normalize_public_key(value) if value is not None else None
+
+    @field_validator("state_bucket")
+    @classmethod
+    def validate_state_bucket(cls, value):
+        if value and (".." in value or re.fullmatch(r"(?:[0-9]+\.){3}[0-9]+", value)):
+            raise ValueError("Enter an S3 bucket name without consecutive periods or an IPv4 address.")
+        return value
 
     @field_validator("admin_cidr")
     @classmethod
@@ -149,9 +188,21 @@ class OnboardingRequest(BaseModel):
             validate_aws_zones(self.region, self.az_a, self.az_b)
             if len(f"{self.name}-{self.environment}") > 25:
                 raise ValueError("Use at most 25 characters for project and environment combined, including the separator.")
+        if self.existing_pipeline_path is None and not all((self.sonar_project, self.sonar_organization, self.snyk_organization)):
+            raise ValueError("Generating a Jenkins pipeline requires the SonarCloud project and organization and the Snyk organization.")
+        if self.existing_pipeline_path and self.artifactory is not None:
+            raise ValueError("Manage Maven artifact publishing in the existing Jenkins pipeline.")
         if self.existing_ansible is None and self.dockerhub_username is None:
             raise ValueError("Generated Ansible requires the Docker Hub login username for Jenkins.")
+        if self.existing_ansible is not None and self.generated_jenkins_job is not None:
+            raise ValueError("Use the job configured in the selected Ansible repository.")
         return self
+
+    @property
+    def jenkins_job(self):
+        if self.existing_ansible is not None:
+            return self.existing_ansible.jenkins_job
+        return self.generated_jenkins_job or self.name
 
 
 
@@ -226,6 +277,10 @@ def project_comments(files, request, component, notes):
     return files
 
 
+def terraform_state_key(prefix):
+    return f"{prefix}/terraform.tfstate"
+
+
 def terraform_files(root, request, prefix):
     files = snapshot(root, "dp-platform-infra", [".terraform.lock.hcl", ".gitignore", "*.tf", "iam", "userdata"])
     # Replace both original AZ names in one pass, including when the new order is reversed.
@@ -236,6 +291,12 @@ def terraform_files(root, request, prefix):
             body = re.sub(r"\bus-east-2[ab]\b", lambda match: zones[match[0]], body)
             if path in {"backend.tf", "variables.tf"}:
                 body = body.replace('"us-east-2"', f'"{request.region}"')
+            if path == "providers.tf" and request.aws_account:
+                body = body.replace(
+                    'provider "aws" {',
+                    f'provider "aws" {{\n  allowed_account_ids = ["{request.aws_account}"]',
+                    1,
+                )
             if path == "compute.tf":
                 body = body.replace('default     = "ami-028ba4d4ccb4b7b72"', "default     = null")
                 body = body.replace("ami                         = var.amazon_linux_ami_id",
@@ -247,6 +308,17 @@ def terraform_files(root, request, prefix):
             if path == "eks.tf":
                 body = body.replace('instance_types = [\n    "t3.medium"\n  ]',
                                     "instance_types = [var.eks_node_instance_type]")
+                body, updated = re.subn(
+                    r"(?m)^  scaling_config \{\n    desired_size = 2\n    min_size += 1\n    max_size += 2\n  \}",
+                    "  scaling_config {\n"
+                    "    desired_size = var.eks_node_scaling.desired\n"
+                    "    min_size     = var.eks_node_scaling.minimum\n"
+                    "    max_size     = var.eks_node_scaling.maximum\n"
+                    "  }",
+                    body,
+                )
+                if updated != 1:
+                    raise ValueError("The pinned EKS template must contain the expected node group scaling block.")
             body = body.replace("dp-platform/terraform.tfstate", "@STATE_KEY@")
             body = body.replace("/dp-platform/*", "/@STATE_PREFIX@/*")
             body = body.replace("dp-terraform-state-686953641182", "@STATE_BUCKET@")
@@ -254,7 +326,7 @@ def terraform_files(root, request, prefix):
                 line if line.lstrip().startswith("#") else re.sub(r'(?<=[":/])dp-(?=[a-z])', f"{prefix}-", line)
                 for line in body.splitlines(keepends=True)
             )
-            body = body.replace("@STATE_KEY@", f"{prefix}/terraform.tfstate")
+            body = body.replace("@STATE_KEY@", terraform_state_key(prefix))
             body = body.replace("@STATE_PREFIX@", prefix).replace("@STATE_BUCKET@", request.state_bucket)
             files[path] = body.encode()
     files["ami.tf"] = f"""# Resolve the regional x86-64 image during planning unless an override was supplied.
@@ -275,6 +347,33 @@ locals {{
 variable "eks_node_instance_type" {
   description = "EC2 instance type for the EKS managed node group"
   type        = string
+}
+
+variable "eks_node_scaling" {
+  description = "Minimum, desired and maximum size of the EKS managed node group"
+  type = object({
+    minimum = number
+    desired = number
+    maximum = number
+  })
+  nullable = false
+  default = {
+    minimum = 1
+    desired = 2
+    maximum = 2
+  }
+
+  validation {
+    condition = try(
+      var.eks_node_scaling.minimum >= 0 &&
+      var.eks_node_scaling.desired >= 1 &&
+      var.eks_node_scaling.minimum <= var.eks_node_scaling.desired &&
+      var.eks_node_scaling.desired <= var.eks_node_scaling.maximum &&
+      alltrue([for count in values(var.eks_node_scaling) : floor(count) == count]),
+      false
+    )
+    error_message = "Use whole EKS node counts with minimum >= 0, desired >= 1, and minimum <= desired <= maximum."
+  }
 }
 """
     files["jenkins_agent_ssh.tf"] = b"""resource "aws_vpc_security_group_ingress_rule" "jenkins_controller_to_agents" {
@@ -309,6 +408,7 @@ variable "eks_node_instance_type" {
         "build_agent_instance_type": request.build_agent_type or request.host_type,
         "platform_ops_instance_type": request.ops_type,
         "eks_node_instance_type": request.eks_node_type,
+        "eks_node_scaling": request.eks_node_scaling.model_dump(),
     })
     return project_comments(files, request, "Terraform", TERRAFORM_NOTES)
 
@@ -326,12 +426,15 @@ def ansible_files(root, request):
     defaults = files[path].decode()
     defaults = re.sub(r"(?ms)^jenkins_pipeline_jobs:.*?(?=^# ={10,})", (
         'jenkins_pipeline_jobs:\n'
-        f'  - name: "{request.name}"\n'
+        f'  - name: "{request.jenkins_job}"\n'
         f'    repository_url: "https://github.com/{request.repository}.git"\n'
         '    infrapilot_parameters: true\n\n'
     ), defaults, count=1)
     defaults = defaults.replace('dockerhub_username: "kingdayve"',
                                 f'dockerhub_username: "{request.dockerhub_username}"')
+    if request.existing_pipeline_path:
+        defaults = defaults.replace('jenkins_pipeline_script_path: "Jenkinsfile"',
+                                    f'jenkins_pipeline_script_path: "{request.existing_pipeline_path}"')
     files[path] = defaults.encode()
     path = "roles/jenkins/templates/jobs/pipeline-job.xml.j2"
     files[path] = re.sub(
@@ -341,7 +444,7 @@ def ansible_files(root, request):
     )
     path = "playbooks/platform_ops.yml"
     files[path] = files[path].replace(b"    - role: artifactory\n      tags:\n        - artifactory\n", b"")
-    if request.artifactory is None:
+    if request.artifactory is None and request.existing_pipeline_path is None:
         path = "roles/jenkins/templates/casc/20-credentials.yaml.j2"
         files[path] = re.sub(
             rb'(?m)^          - string:\n +scope: GLOBAL\n +id: "artifactory-token"\n'
@@ -364,7 +467,7 @@ def platform_source(component, source):
         f"    git clone https://github.com/{source.repository}.git {checkout}\n"
         f"    git -C {checkout} checkout --detach {source.commit}\n"
     )
-    return {"mode": "existing", **source.model_dump()}, directory, instructions
+    return {"mode": "existing", **source.model_dump(exclude_none=True)}, directory, instructions
 
 
 def bundle(request):
@@ -376,6 +479,8 @@ def bundle(request):
     terraform, terraform_dir, terraform_checkout = platform_source("terraform", request.existing_terraform)
     ansible, ansible_dir, ansible_checkout = platform_source("ansible", request.existing_ansible)
     files = {}
+    playbook_path = (request.existing_ansible.playbook if request.existing_ansible else None) or BOOTSTRAP_PLAYBOOK
+    playbook_arg = f' --ansible-playbook "{playbook_path}"' if playbook_path != BOOTSTRAP_PLAYBOOK else ""
     used_templates = {}
     if request.existing_terraform is None:
         used_templates["dp-platform-infra"] = SOURCES["dp-platform-infra"]
@@ -383,29 +488,42 @@ def bundle(request):
     if request.existing_ansible is None:
         used_templates["dp-ansible"] = SOURCES["dp-ansible"]
         files.update({f"ansible/{path}": data for path, data in ansible_files(root, request).items()})
-    jenkins_job = request.existing_ansible.jenkins_job if request.existing_ansible else request.name
 
-    values = {
-        "IMAGE_REPOSITORY": request.dockerhub_repository, "PROJECT": request.name,
-        "SONAR_PROJECT": request.sonar_project, "SONAR_ORGANIZATION": request.sonar_organization,
-        "SNYK_ORGANIZATION": request.snyk_organization, "ARTIFACTORY_STAGE": "",
-    }
-    values["PUBLISH_IMAGE"] = render("publish_image.groovy", {"APP_REPOSITORY": request.repository}).rstrip()
-    if request.artifactory:
-        values.update(ARTIFACTORY_URL=request.artifactory.repository_url, ARTIFACTORY_USER=request.artifactory.username)
-        values["ARTIFACTORY_STAGE"] = render("artifactory.groovy", values).rstrip()
-    pipeline_header = (
-        f"// Generated by InfraPilot for {request.repository} ({prefix}).\n"
-        "// Jenkins builds and reports the image digest. InfraPilot owns preview deployment.\n"
-    )
-    files["app/Jenkinsfile"] = (pipeline_header + render("pipeline.groovy", values)).encode()
+    if request.existing_pipeline_path:
+        pipeline_instructions = f"Configure the Jenkins job to use the existing `{request.existing_pipeline_path}` on main."
+    else:
+        values = {
+            "IMAGE_REPOSITORY": request.dockerhub_repository, "PROJECT": request.name,
+            "SONAR_PROJECT": request.sonar_project, "SONAR_ORGANIZATION": request.sonar_organization,
+            "SNYK_ORGANIZATION": request.snyk_organization, "ARTIFACTORY_STAGE": "",
+        }
+        values["PUBLISH_IMAGE"] = render("publish_image.groovy", {"APP_REPOSITORY": request.repository}).rstrip()
+        if request.artifactory:
+            values.update(ARTIFACTORY_URL=request.artifactory.repository_url, ARTIFACTORY_USER=request.artifactory.username)
+            values["ARTIFACTORY_STAGE"] = render("artifactory.groovy", values).rstrip()
+        pipeline_header = (
+            f"// Generated by InfraPilot for {request.repository} ({prefix}).\n"
+            "// Jenkins builds and reports the image digest. InfraPilot owns preview deployment.\n"
+        )
+        files["app/Jenkinsfile"] = (pipeline_header + render("pipeline.groovy", values)).encode()
+        pipeline_instructions = "Place app/Jenkinsfile\nin the app repository through a reviewed change."
     files["project.json"] = encoded_json({
         "schema_version": 1, "preset": "spring-boot-jenkins-eks", "template_commits": used_templates,
         "platform_sources": {"terraform": terraform, "ansible": ansible},
+        **({"terraform_state": {
+            "bucket": request.state_bucket, "region": request.region,
+            "key": terraform_state_key(prefix),
+            **({"aws_account": request.aws_account} if request.aws_account else {}),
+        }} if request.existing_terraform is None else {}),
         "repository": request.repository, "project": request.name, "environment": request.environment,
         "app": {"port": 8080, "health_path": "/actuator/health", "preview_duration": request.duration},
-        "jenkins": {"job": jenkins_job, "image_repository": f"docker.io/{request.dockerhub_repository}"},
+        "jenkins": {
+            "job": request.jenkins_job, "image_repository": f"docker.io/{request.dockerhub_repository}",
+            **({"pipeline_mode": "existing", "pipeline_path": request.existing_pipeline_path}
+               if request.existing_pipeline_path else {}),
+        },
         "artifactory": request.artifactory.model_dump() if request.artifactory else None,
+        **({"github_connection": request.github_connection.model_dump()} if request.github_connection else {}),
     })
     instructions = terraform_checkout + ansible_checkout
     checkout_steps = f"Check out the selected repositories from the extracted bundle directory.\n\n{instructions}\n" if instructions else ""
@@ -415,8 +533,7 @@ Generated by InfraPilot for `{request.repository}` in the `{request.environment}
 See `project.json` for the template revisions and the selected platform sources.
 
 The preset expects a Maven project and Dockerfile at the app root on main,
-with port 8080 and GET /actuator/health returning UP. Place app/Jenkinsfile
-in the app repository through a reviewed change.
+with port 8080 and GET /actuator/health returning UP. {pipeline_instructions}
 
 ## Platform sources
 
@@ -426,15 +543,15 @@ The selected modes and pinned sources are recorded in project.json.
 {checkout_steps}Confirm the Terraform root exposes the named `infrapilot_bootstrap` output
 and accepts `enable_eks_runtime`. Confirm the Ansible root uses the
 InfraPilot inventory contract with `ansible.cfg`, `inventory/hosts-dev.yml`
-and `playbooks/site.yml`. Configure the selected Ansible checkout with
+and `{playbook_path}`. Configure the selected Ansible checkout with
 its encrypted Vault and check that Jenkins provisions the configured app job
 with `GIT_COMMIT` and `INFRAPILOT_RUN_ID`.
 
 Configure the bootstrap Jenkins HTTPS endpoint and credentials, and set
-`INFRAPILOT_JENKINS_JOB` to `{jenkins_job}`. From Linux or WSL, create a
+`INFRAPILOT_JENKINS_JOB` to `{request.jenkins_job}`. From Linux or WSL, create a
 reviewable plan using the selected directories:
 
-    infrapilot bootstrap-plan --terraform-repo "{terraform_dir}" --ansible-repo "{ansible_dir}" --run-dir ./bootstrap-run --enable-eks
+    infrapilot bootstrap-plan --terraform-repo "{terraform_dir}" --ansible-repo "{ansible_dir}" --run-dir ./bootstrap-run --enable-eks{playbook_arg}
 
 Generated Terraform uses the selected region and two zones. Its state bucket
 must already exist in that account and region. It references the selected

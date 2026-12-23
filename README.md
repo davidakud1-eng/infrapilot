@@ -761,18 +761,46 @@ run. Submit EKS requests from the CLI for this version.
 
 ## Generate a Spring Boot onboarding bundle
 
-The dashboard's **Set up a project** form exports a ZIP for the
-Spring Boot, Jenkins and EKS preset. It uses an existing Docker Hub
+The dashboard's **Set up a project** wizard guides you through Application,
+Platform, Delivery, and Review. It exports a ZIP for the Spring Boot,
+Jenkins and EKS preset. It uses an existing Docker Hub
 repository. An existing HTTPS Artifactory Maven repository is optional.
 Artifactory uses the `artifactory-token` Jenkins credential configured
-through Vault. The ZIP contains Terraform, Ansible, a proposed app
-Jenkinsfile, and the project settings needed to continue.
+through Vault. The ZIP contains project settings and files for the
+components you choose to generate.
+
+In **Delivery**, choose **Generate an InfraPilot pipeline** to include a
+Jenkinsfile. During GitHub publishing, InfraPilot proposes it as
+`Jenkinsfile.infrapilot` in a draft pull request. **Read settings from app repository**
+can fill empty SonarCloud and Snyk fields from literal settings on the app's
+`main` branch. Set `INFRAPILOT_SNYK_ORGANIZATION` on the InfraPilot host to supply
+a default if the repository has no readable Snyk organization. Review the
+values and enter any remaining fields.
+
+With generated Ansible, **Delivery → Jenkins job to create** lets you
+choose the top-level Jenkins job name. A blank field uses the project name.
+The chosen job name goes into the generated Ansible role and the bundle’s
+bootstrap settings. With existing Ansible, Delivery looks in the pinned
+Jenkins role defaults for InfraPilot-enabled jobs pointing to the selected
+app repository. It displays a single match directly and opens an editable
+field if several jobs match or the lookup cannot resolve a job. The
+Jenkinsfile source is available regardless of the Terraform or Ansible
+source choice.
+
+Choose **Use an existing Jenkins pipeline** if your job already builds the
+selected commit and produces the InfraPilot report. Supply its Jenkinsfile
+path on `main`. Setup validation checks the selected Ansible job's script
+path and parameters, and checks the app file for `GIT_COMMIT`,
+`INFRAPILOT_RUN_ID`, and an archive step for `infrapilot-build-report.json`.
+A real preview build still has to produce a verified report. Reuse takes
+its build configuration from the chosen pipeline. You can publish any new
+platform repositories, and the app repository is left untouched.
 
 Before generating Terraform or Ansible, set `INFRAPILOT_ONBOARDING_TEMPLATES`
 to an absolute directory with local Git checkouts of `dp-platform-infra`
 and `dp-ansible`. Fetch the pinned revisions in `infrapilot/onboarding.py`.
 The generator reads those exact revisions and excludes the template Vault.
-The Jenkinsfile comes from InfraPilot’s bundled application-pipeline
+The generated Jenkinsfile comes from InfraPilot’s bundled application-pipeline
 templates. Its build stages publish the image by digest and archive
 evidence for InfraPilot to deploy. Bundle export runs locally without
 querying GitHub or AWS.
@@ -794,6 +822,22 @@ and any generated Terraform repository contain the public key. Bootstrap
 still takes the matching private key from the local path passed to
 `bootstrap-apply --ssh-key-file`. Supply an existing state bucket in the
 selected region and a restricted administration CIDR.
+
+Choose an **AWS connection** in Platform to use the host credential chain
+or a named AWS CLI profile. InfraPilot displays the resolved account and
+identity, then lists state buckets in the selected region. **Load S3
+buckets** uses read-only bucket listing and requires `s3:ListAllMyBuckets`
+and an AWS CLI that supports regional S3 bucket listing. You can enter a
+bucket name without that permission. **Verify bucket** checks accessibility,
+expected ownership and region, and reports versioning when the role has
+permission to read it. Discovery and verification do not create a
+bucket or write Terraform state.
+
+Review shows the state bucket and the key for the default Terraform
+workspace. The bundle records that location in `project.json`. A generated
+provider with a verified account is scoped to that account. The bootstrap
+runner uses its own configured AWS credentials and still needs the S3
+permissions required by the Terraform backend.
 By default, Terraform resolves the region’s Amazon Linux 2023 x86-64 AMI
 from the public Systems Manager parameter at plan time. The Terraform
 identity needs `ssm:GetParameter` for the lookup. An explicit custom AMI ID
@@ -813,6 +857,13 @@ and its build agent use the first zone, Platform Ops uses the second, and
 the EKS suggestions include types offered in both. AWS offerings describe
 where a type is sold. Capacity and account quota checks happen separately.
 
+Under **Advanced platform settings**, set the minimum, desired and maximum
+size of the generated EKS managed node group. The defaults are 1, 2 and 2.
+Use whole counts with at least one desired node and keep the desired count
+between the minimum and maximum. InfraPilot writes the counts to
+`terraform.tfvars.json` as `eks_node_scaling`. The bounds do not enable
+workload-based scaling. An existing Terraform source supplies its own counts.
+
 Generated Terraform adds TCP 22 ingress on the build-agent and Platform Ops
 security groups, with the Jenkins controller security group as the source.
 Jenkins uses that private SSH connection to launch the agents.
@@ -824,29 +875,82 @@ required to bootstrap and queue the preview.
 
 Choose **Use existing repository** independently for Terraform and Ansible
 to reference a GitHub repo at a full commit SHA and a repository-relative
-root directory. An existing Ansible source also needs its configured
-Jenkins job name. The export records existing sources in `project.json`
-and adds checkout instructions, while including a directory for each
-generated component. The form records the references locally. Verify the
+root directory. Use **Load repositories** to browse through the host's
+signed-in GitHub CLI. Open the repository field’s dropdown to see loaded
+choices, or type in the field to filter them or enter a repository manually. Use **Load branches**
+to select a branch and pin its current
+SHA, and **Load roots** to list Terraform roots at that commit. Ansible lists
+roots with the InfraPilot inventory layout and suggests YAML files under
+`playbooks/`. Choose the bootstrap playbook and enter the configured Jenkins
+job name. You can enter repositories, SHAs, and paths manually. **Load
+Jenkinsfiles from main** suggests Jenkinsfile names from the selected app.
+
+The selected Ansible playbook is recorded in the bundle and checked by setup
+validation. For a custom playbook the bundle instructions pass
+`--ansible-playbook` when creating a bootstrap plan. Apply uses the selection
+saved with that plan, and earlier plans keep the default `playbooks/site.yml`.
+
+The wizard saves its form settings on the current browser and origin. Vault
+passwords, pasted public keys, and uploaded file contents stay out of the
+draft. Use **Clear saved draft** to erase the browser copy.
+
+The export records existing sources in `project.json` and adds checkout
+instructions and a directory for each generated component. Verify the
 Terraform outputs and the Ansible playbook contract before bootstrap.
 For an existing Terraform source, its AWS region, state, and compute
 settings are read from that checkout when you run Terraform.
+
+### GitHub connections on the InfraPilot host
+
+Application setup shows the verified connection and its GitHub.com identity.
+On a workstation with no connection configuration, use the active GitHub CLI
+credential or the host's `GH_TOKEN`. With multiple accounts, an operator can
+set `INFRAPILOT_GITHUB_CONNECTIONS` to a JSON object of named connections:
+
+```json
+{
+  "personal": {"label": "Personal GitHub", "login": "YOUR-PERSONAL-LOGIN"},
+  "preview": {
+    "label": "Preview automation",
+    "login": "YOUR-AUTOMATION-LOGIN",
+    "token_env": "INFRAPILOT_GITHUB_TOKEN_PREVIEW"
+  }
+}
+```
+
+Each `login` is the GitHub.com user the credential must authenticate as.
+Without `token_env`, InfraPilot uses that account's saved GitHub CLI
+credential from the service user's environment without switching accounts.
+Use a GitHub CLI version that supports `gh auth token --user --no-refresh`.
+For an expired saved credential, reauthenticate outside InfraPilot. With
+`token_env`, provision the named token variable to the service through the
+host's secret configuration. The token stays on the host. Never put token
+values in the connection JSON, the wizard, or a repository.
+
+On Platform Ops, set the connection configuration and credential variables
+for the `infrapilot` systemd service, then restart it. Install GitHub CLI on
+that host. The wizard verifies the chosen account, optionally filters repos
+by owner, and suggests likely Terraform and Ansible matches among the
+repositories the credential can read. The bundle records the connection
+name and login alongside the pinned source commits. GitHub publishing
+binds its approval to that connection. Private Git checkouts still need
+appropriate Git credentials on the runner.
 
 Use **GitHub publishing review** on the onboarding page to review repo
 destinations independently of bundle export. Sign in with `gh auth login`
 in the environment that runs the API. The review uses read-only GitHub
 requests to check the account, visible repo name conflicts, pinned
-source files, and the proposed Jenkinsfile pull request on `main`.
+source files, and either the existing Jenkinsfile or the proposed pull request on `main`.
 A name that is unavailable to your connection can still belong to a
 private repo. Organization policy and branch rules govern whether the
 proposed changes can be published. This screen prepares a review.
 
-**Prepare publishing plan** shows the private repository destinations
-and exact diff for the separate `Jenkinsfile.infrapilot`. Confirming the plan
-creates private repositories only for generated components and opens a
+**Prepare publishing plan** shows the private repository destinations and
+the files to publish. When generating a Jenkins pipeline, it also shows the
+exact diff for the separate `Jenkinsfile.infrapilot` and confirmation opens a
 draft app pull request. Generated Ansible points the Jenkins job at the
-new script path. If you reuse Ansible, adopt that script path through
-your existing job configuration. The publish action uses the GitHub CLI
+selected script path. If you reuse Ansible, verify that path in your
+existing job configuration. The publish action uses the GitHub CLI
 connection in the API's environment and keeps the app's existing
 `Jenkinsfile` unchanged.
 
@@ -858,9 +962,10 @@ merging. Provisioning and deployment run through the separate bootstrap
 and worker commands.
 
 **Validate setup** inspects the selected files with sample EC2 addresses
-before bootstrap. Choose **GitHub publication** to check the Jenkins job
-against `Jenkinsfile.infrapilot` or **Downloaded bundle** to check the ZIP’s
-`Jenkinsfile`. The check verifies the Terraform output contract, maps
+before bootstrap. When generating the pipeline, choose **GitHub publication**
+to check the Jenkins job against `Jenkinsfile.infrapilot` or **Downloaded
+bundle** to check the ZIP’s `Jenkinsfile`. Reuse checks the selected path
+on `main`. The check verifies the Terraform output contract, maps
 fixture addresses through both inventories, and checks the Jenkins job
 repository, script path, and parameters.
 

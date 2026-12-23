@@ -13,10 +13,11 @@ import hcl2
 import yaml
 from lark.exceptions import LarkError
 
-from infrapilot.ansible_sources import MissingCheckout, git_read, pinned_checkout
+from infrapilot.ansible_sources import BOOTSTRAP_PLAYBOOK, MissingCheckout, git_read, pinned_checkout
 from infrapilot.bootstrap_inventory import render_inventory_vars
+from infrapilot.github_onboarding import app_file, check_existing_pipeline, get_from_github
 from infrapilot.github_publish import PIPELINE_PATH, published_jenkins_defaults
-from infrapilot.onboarding import bundle
+from infrapilot.onboarding import JENKINS_JOB_PATH, bundle
 
 REQUIRED_PARAMETERS = {"GIT_COMMIT", "INFRAPILOT_RUN_ID"}
 DEFAULTS = "roles/jenkins/defaults/main.yml"
@@ -86,11 +87,11 @@ def yaml_mapping(source):
     return result
 
 
-def check_ansible(read):
+def check_ansible(read, playbook=BOOTSTRAP_PLAYBOOK):
     read("ansible.cfg")
-    plays = yaml.safe_load(read("playbooks/site.yml"))
+    plays = yaml.safe_load(read(playbook))
     if not isinstance(plays, list) or not plays:
-        raise ValueError("playbooks/site.yml must contain the bootstrap plays.")
+        raise ValueError(f"{playbook} must contain the bootstrap plays.")
     variables = fixture_variables()
     hosts = {}
     for profile, address_type in (("dev", "public"), ("prod", "private")):
@@ -110,18 +111,44 @@ def check_ansible(read):
     return "Sample IPs reached all three hosts in the initial and production inventories.", hosts
 
 
+def jenkins_job_repositories(config, repository):
+    jobs = config.get("jenkins_pipeline_jobs", [])
+    if not isinstance(jobs, list):
+        raise ValueError("The Jenkins job definitions must be a list.")
+    expected = f"https://github.com/{repository}".lower()
+    return [
+        job for job in jobs if isinstance(job, dict)
+        and str(job.get("repository_url", "")).lower().removesuffix(".git") == expected
+    ]
+
+
+def discover_jenkins_jobs(source, repository, get=get_from_github):
+    path = str(PurePosixPath(source.directory) / DEFAULTS)
+    content = app_file(get, source.repository, path, source.commit)
+    if content is None:
+        return []
+    try:
+        config = yaml_mapping(content)
+    except yaml.YAMLError as error:
+        raise ValueError("The pinned Ansible Jenkins defaults could not be parsed.") from error
+    return sorted({
+        job["name"] for job in jenkins_job_repositories(config, repository)
+        if job.get("infrapilot_parameters") is True and isinstance(job.get("name"), str)
+        and len(job["name"]) <= 180 and re.fullmatch(JENKINS_JOB_PATH, job["name"])
+    })
+
+
 def check_jenkins(read, pipeline, request, target):
     defaults = read(DEFAULTS)
-    if target == "github" and request.existing_ansible is None:
+    if target == "github" and request.existing_ansible is None and not request.existing_pipeline_path:
         defaults = published_jenkins_defaults(defaults.encode()).decode()
     config = yaml_mapping(defaults)
-    job = request.existing_ansible.jenkins_job if request.existing_ansible else request.name
-    jobs = config.get("jenkins_pipeline_jobs", [])
-    selected = next((item for item in jobs if item.get("name") == job), {})
-    app_repository = str(selected.get("repository_url", "")).removesuffix(".git")
-    if app_repository.lower() != f"https://github.com/{request.repository}".lower():
+    job = request.jenkins_job
+    candidates = jenkins_job_repositories(config, request.repository)
+    selected = next((item for item in candidates if item.get("name") == job), None)
+    if selected is None:
         raise ValueError(f"Jenkins job {job} must point to the selected app repository.")
-    path = PIPELINE_PATH if target == "github" else "Jenkinsfile"
+    path = request.existing_pipeline_path or (PIPELINE_PATH if target == "github" else "Jenkinsfile")
     if config.get("jenkins_pipeline_script_path") != path:
         raise ValueError(f"Jenkins job {job} must use {path} for this target.")
     if selected.get("infrapilot_parameters") is not True:
@@ -132,6 +159,11 @@ def check_jenkins(read, pipeline, request, target):
         node.findtext("name")
         for node in xml.findall(".//hudson.model.ParametersDefinitionProperty/parameterDefinitions/*")
     }
+    if request.existing_pipeline_path:
+        if not REQUIRED_PARAMETERS <= parameters:
+            raise ValueError("The Jenkins job template must declare GIT_COMMIT and INFRAPILOT_RUN_ID.")
+        check_existing_pipeline(get_from_github, request.repository, path)
+        return f"Jenkins job {job} uses {path}. Found the preview parameters and report archive step on main."
     declared = set(re.findall(r"(?m)^\s*string\(name: '([A-Z_]+)'", pipeline))
     if not REQUIRED_PARAMETERS <= parameters or not REQUIRED_PARAMETERS <= declared:
         raise ValueError("The Jenkins job template and proposed pipeline both need GIT_COMMIT and INFRAPILOT_RUN_ID.")
@@ -159,11 +191,14 @@ def validation_check(component, operation):
 
 
 def validate_setup(request, target):
+    playbook = (request.existing_ansible.playbook if request.existing_ansible else None) or BOOTSTRAP_PLAYBOOK
     with ZipFile(io.BytesIO(bundle(request))) as archive:
         return [
             validation_check("Terraform", lambda: check_terraform(reader(archive, "terraform", request.existing_terraform))),
-            validation_check("Ansible", lambda: check_ansible(reader(archive, "ansible", request.existing_ansible))),
+            validation_check("Ansible", lambda: check_ansible(reader(archive, "ansible", request.existing_ansible), playbook)),
             validation_check("Jenkins", lambda: check_jenkins(
-                reader(archive, "ansible", request.existing_ansible), archive.read("app/Jenkinsfile").decode(), request, target,
+                reader(archive, "ansible", request.existing_ansible),
+                None if request.existing_pipeline_path else archive.read("app/Jenkinsfile").decode(),
+                request, target,
             )),
         ]

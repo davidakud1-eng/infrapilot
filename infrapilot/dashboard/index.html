@@ -4,73 +4,90 @@
   <meta charset="utf-8">
   <meta name="viewport" content="width=device-width, initial-scale=1">
   <title>Preview runs · InfraPilot</title>
-  <link rel="stylesheet" href="/dashboard/assets/dashboard.css">
-  <script defer src="/dashboard/assets/dashboard.js"></script>
+  <link rel="stylesheet" href="/dashboard/assets/dashboard.css?v=source-picker-1">
+  <script defer src="/dashboard/assets/dashboard.js?v=app-shell-1"></script>
 </head>
-<body>
-  <header class="top"><div class="wrap brand"><span class="mark" aria-hidden="true">IP</span> InfraPilot</div></header>
-  <main class="wrap">
-    <div class="page-head">
-      <div><h1>Preview runs</h1><p>Follow builds, deployments, and cleanup.</p></div>
-      <div class="create-actions">
-        <a href="/onboarding">Set up a project</a>
-        <button id="refresh" type="button">Refresh</button>
+<body class="app-shell">
+  <aside class="app-sidebar" aria-label="Main navigation">
+    <a class="app-brand" href="/dashboard" aria-label="InfraPilot dashboard">
+      <span class="app-brand-mark" aria-hidden="true">IP</span>
+      <span><strong>InfraPilot</strong><small>Platform workspace</small></span>
+    </a>
+    <nav>
+      <p class="nav-label">Workspace</p>
+      <a href="/dashboard" aria-current="page"><span data-icon="play" aria-hidden="true"></span>Preview runs</a>
+      <a href="/onboarding"><span data-icon="layers" aria-hidden="true"></span>Project setup</a>
+    </nav>
+  </aside>
+
+  <div class="app-workspace">
+    <header class="app-topbar">
+      <div class="breadcrumbs"><span>Workspace</span><span aria-hidden="true">/</span><strong>Preview runs</strong></div>
+      <div class="topbar-actions">
+        <a class="text-button" href="/onboarding">Set up a project</a>
       </div>
-    </div>
-    <details class="panel create-panel" id="create-panel">
-      <summary>Create preview</summary>
-      <form id="create-preview">
-        <div class="create-fields">
-          <div id="repository-field" hidden>
-            <label for="repository">Repository (owner/name)</label>
-            <input id="repository" name="repository" required disabled maxlength="180"
-                   placeholder="example/payments" autocomplete="off" spellcheck="false">
+    </header>
+
+    <main class="app-content">
+      <div class="page-head">
+        <div><h1>Preview runs</h1><p>Follow builds, deployments, evidence and cleanup in one place.</p></div>
+        <div class="create-actions"><button id="refresh" type="button">Refresh</button></div>
+      </div>
+      <details class="panel create-panel" id="create-panel">
+        <summary>Create preview</summary>
+        <form id="create-preview">
+          <div class="create-fields">
+            <div id="repository-field" hidden>
+              <label for="repository">Repository (owner/name)</label>
+              <input id="repository" name="repository" required disabled maxlength="180"
+                     placeholder="example/payments" autocomplete="off" spellcheck="false">
+            </div>
+            <div id="project-field">
+              <label for="project-id">Project</label>
+              <select id="project-id" name="project_id" required></select>
+            </div>
+            <div>
+              <label for="commit">Full commit SHA</label>
+              <input id="commit" name="commit" required minlength="40" maxlength="40"
+                     pattern="[a-fA-F0-9]{40}" autocomplete="off" spellcheck="false">
+            </div>
+            <div>
+              <label for="profile">Workflow</label>
+              <select id="profile" name="profile">
+                <option value="jenkins-kind">Jenkins to kind</option>
+                <option value="github-actions-kind">GitHub Actions to kind</option>
+                <option value="local-preview">Local preview demo</option>
+              </select>
+            </div>
+            <div>
+              <label for="expiry">Duration in hours</label>
+              <input id="expiry" name="expiry" type="number" min="1" max="24" value="8" required>
+            </div>
           </div>
-          <div id="project-field">
-            <label for="project-id">Project</label>
-            <select id="project-id" name="project_id" required></select>
+          <p id="worker-hint">Requires a running Jenkins-to-kind worker.</p>
+          <div class="create-actions">
+            <button type="submit" id="submit-preview">Queue preview</button>
+            <p id="create-status" role="status"></p>
           </div>
-          <div>
-            <label for="commit">Full commit SHA</label>
-            <input id="commit" name="commit" required minlength="40" maxlength="40"
-                   pattern="[a-fA-F0-9]{40}" autocomplete="off" spellcheck="false">
-          </div>
-          <div>
-            <label for="profile">Workflow</label>
-            <select id="profile" name="profile">
-              <option value="jenkins-kind">Jenkins to kind</option>
-              <option value="github-actions-kind">GitHub Actions to kind</option>
-              <option value="local-preview">Local preview demo</option>
-            </select>
-          </div>
-          <div>
-            <label for="expiry">Duration in hours</label>
-            <input id="expiry" name="expiry" type="number" min="1" max="24" value="8" required>
-          </div>
-        </div>
-        <p id="worker-hint">Requires a running Jenkins-to-kind worker.</p>
-        <div class="create-actions">
-          <button type="submit" id="submit-preview">Queue preview</button>
-          <p id="create-status" role="status"></p>
-        </div>
-      </form>
-    </details>
-    <p id="notice" role="status"></p>
-    <div class="layout">
-      <section class="panel" aria-labelledby="recent">
-        <div class="section-head"><h2 id="recent">Recent runs</h2></div>
-        <form id="lookup">
-          <label for="run-id">Find a run by ID</label>
-          <div class="lookup"><input id="run-id" name="run" required spellcheck="false" autocomplete="off"><button type="submit">Open</button></div>
         </form>
-        <ul id="runs" aria-label="Recent runs"></ul>
-      </section>
-      <section class="panel details" id="details" aria-labelledby="details-title">
-        <h2 id="details-title">Run details</h2>
-        <p id="placeholder">Select a run to see its evidence.</p>
-        <div id="content"></div>
-      </section>
-    </div>
-  </main>
+      </details>
+      <p id="notice" role="status"></p>
+      <div class="layout">
+        <section class="panel" aria-labelledby="recent">
+          <div class="section-head"><h2 id="recent">Recent runs</h2></div>
+          <form id="lookup">
+            <label for="run-id">Find a run by ID</label>
+            <div class="lookup"><input id="run-id" name="run" required spellcheck="false" autocomplete="off"><button type="submit">Open</button></div>
+          </form>
+          <ul id="runs" aria-label="Recent runs"></ul>
+        </section>
+        <section class="panel details" id="details" aria-labelledby="details-title">
+          <h2 id="details-title">Run details</h2>
+          <p id="placeholder">Select a run to see its evidence.</p>
+          <div id="content"></div>
+        </section>
+      </div>
+    </main>
+  </div>
 </body>
 </html>

@@ -1,14 +1,24 @@
 """Read-only checks for the GitHub destinations proposed by onboarding."""
 
+import base64
 import json
+import os
 import re
 import subprocess
+from contextlib import contextmanager
 from dataclasses import dataclass
 from typing import Literal
+from urllib.parse import quote, urlencode
 
 from pydantic import BaseModel, ConfigDict, Field, model_validator
 
-from infrapilot.onboarding import ExistingAnsible, ExistingSource, GITHUB_REPOSITORY, SLUG
+from infrapilot.ansible_sources import BOOTSTRAP_PLAYBOOK
+from infrapilot.github_connections import (
+    GitHubSelection, connection_configs, github_environment, resolve_connection,
+)
+from infrapilot.onboarding import (
+    GITHUB_REPOSITORY, NAME, SLUG, SONAR_KEY, ExistingAnsible, ExistingPipelinePath, ExistingSource,
+)
 
 PIPELINE_PATH = "Jenkinsfile.infrapilot"
 
@@ -22,7 +32,8 @@ class GitHubReviewRequest(BaseModel):
     visibility: Literal["private", "public"] = "private"
     existing_terraform: ExistingSource | None = None
     existing_ansible: ExistingAnsible | None = None
-
+    existing_pipeline_path: ExistingPipelinePath | None = None
+    github_connection: GitHubSelection | None = None
 
     @model_validator(mode="after")
     def owner_for_new_repositories(self):
@@ -49,6 +60,7 @@ def request_github(endpoint, method="GET", payload=None):
     try:
         result = subprocess.run(
             command, input=body, capture_output=True, text=True, encoding="utf-8", timeout=15,
+            env=github_environment.get(),
         )
     except FileNotFoundError as error:
         raise ValueError("Install GitHub CLI and sign in with gh auth login on the InfraPilot host.") from error
@@ -76,6 +88,32 @@ def get_from_github(endpoint):
     if not isinstance(response.data, dict):
         raise ValueError("GitHub returned unexpected review metadata.")
     return response
+
+
+@contextmanager
+def use_connection(selection=None, *, check_name=None):
+    name = selection.name if selection else check_name
+    if name is None:
+        # Preserve existing single-credential API callers. A host with named
+        # credentials requires an explicit selection for GitHub operations.
+        if connection_configs():
+            raise ValueError("Choose and verify a GitHub connection first.")
+        yield None
+        return
+
+    credential = resolve_connection(name)
+    handle = github_environment.set(credential.environment)
+    try:
+        identity = get_from_github("user")
+        login = identity.data.get("login")
+        if identity.status != 200 or not isinstance(login, str) or not login:
+            raise ValueError("GitHub could not verify this connection. Reconnect it on the InfraPilot host.")
+        expected_logins = (selection.login if selection else None, credential.expected_login)
+        if any(expected and login.lower() != expected.lower() for expected in expected_logins):
+            raise ValueError("The GitHub connection now signs in as a different account. Verify the intended connection.")
+        yield {"name": name, "login": login, "host": "github.com"}
+    finally:
+        github_environment.reset(handle)
 
 
 def check(status, detail):
@@ -128,7 +166,7 @@ def existing_source_checks(get, component, source):
 
     prefix = "" if source.directory == "." else f"{source.directory}/"
     required = ("outputs.tf",) if component == "Terraform" else (
-        "ansible.cfg", "inventory/hosts-dev.yml", "playbooks/site.yml",
+        "ansible.cfg", "inventory/hosts-dev.yml", getattr(source, "playbook", None) or BOOTSTRAP_PLAYBOOK,
     )
     files = {
         item.get("path") for item in tree.data["tree"]
@@ -141,7 +179,70 @@ def existing_source_checks(get, component, source):
             check("review", "Run bootstrap preflight to verify the Terraform and Ansible handoff contract.")]
 
 
-def application_checks(get, repository):
+def app_file(get, repository, path, ref="main"):
+    response = get(f"repos/{repository}/contents/{quote(path)}?{urlencode({'ref': ref})}")
+    if response.status == 404:
+        return None
+    data = response.data
+    if (response.status != 200 or not isinstance(data, dict) or data.get("encoding") != "base64"
+            or not isinstance(data.get("content"), str) or len(data["content"]) > 350_000):
+        raise ValueError(f"GitHub could not read the application file {path}.")
+    try:
+        return base64.b64decode("".join(data["content"].split()), validate=True).decode("utf-8")
+    except (ValueError, UnicodeError) as error:
+        raise ValueError(f"GitHub returned unreadable content for {path}.") from error
+
+
+def check_existing_pipeline(get, repository, path, ref="main"):
+    pipeline = app_file(get, repository, path, ref)
+    if pipeline is None:
+        raise ValueError(f"The existing Jenkins pipeline {path} was not found on main.")
+    pipeline_code = re.sub(r"/\*.*?\*/|(?m:^[ \t]*//[^\n]*)", "", pipeline, flags=re.S)
+    required = {"GIT_COMMIT", "INFRAPILOT_RUN_ID"}
+    declared = set(re.findall(r"""\bname\s*:\s*['"](GIT_COMMIT|INFRAPILOT_RUN_ID)['"]""", pipeline_code))
+    if not required <= declared or not re.search(
+        r"""\barchiveArtifacts\s*(?:\(\s*)?(?:artifacts\s*:\s*)?['"]infrapilot-build-report\.json['"]""", pipeline_code,
+    ):
+        raise ValueError("The existing pipeline must declare GIT_COMMIT and INFRAPILOT_RUN_ID and archive infrapilot-build-report.json.")
+    return pipeline
+
+
+def read_release_settings(repository, get=get_from_github):
+    settings = {}
+    for path in ("sonar-project.properties", "pom.xml", "Jenkinsfile"):
+        text = app_file(get, repository, path)
+        if not text:
+            continue
+        text = re.sub(r"<!--.*?-->|(?m:^[ \t]*//[^\n]*)", "", text, flags=re.S)
+        for setting, property_name, pattern in (
+            ("sonar_project", "sonar.projectKey", SONAR_KEY),
+            ("sonar_organization", "sonar.organization", NAME),
+            ("snyk_organization", None, NAME),
+        ):
+            if setting in settings:
+                continue
+            if property_name:
+                key = re.escape(property_name)
+                matches = re.findall(
+                    rf"""(?m)^\s*{key}\s*=\s*([^\s#]+)|<{key}>\s*([^<]+)\s*</{key}>|(?:^|[\s"'])-D{key}=["']?([^"'\s]+)""",
+                    text,
+                )
+                values = {part.strip() for match in matches for part in match if part}
+            elif path == "Jenkinsfile" and "snykSecurity" in text:
+                values = set(re.findall(r"""\borganisation\s*:\s*['"]([^'"]+)['"]""", text))
+            else:
+                continue
+            if len(values) == 1:
+                value = values.pop()
+                if len(value) <= (100 if setting == "sonar_project" else 80) and re.fullmatch(pattern, value):
+                    settings[setting] = value
+    default_snyk = os.environ.get("INFRAPILOT_SNYK_ORGANIZATION", "").strip()
+    if len(default_snyk) <= 80 and re.fullmatch(NAME, default_snyk):
+        settings.setdefault("snyk_organization", default_snyk)
+    return settings
+
+
+def application_checks(get, repository, existing_pipeline_path=None):
     repo = f"repos/{repository}"
     metadata = get(repo)
     if metadata.status != 200:
@@ -149,6 +250,13 @@ def application_checks(get, repository):
     if metadata.data.get("archived") or metadata.data.get("disabled"):
         return [check("blocked", "The app repository is archived or disabled.")]
     checks = [check("passed", "The app repository is visible.")]
+    if existing_pipeline_path:
+        try:
+            check_existing_pipeline(get, repository, existing_pipeline_path)
+        except ValueError as error:
+            return checks + [check("blocked", str(error))]
+        return checks + [check("passed", "Found the existing pipeline, its preview parameters, and report archive step.")]
+
     if metadata.data.get("permissions", {}).get("push") is True:
         checks.append(check("passed", "GitHub reports push access. Branch rules still apply."))
     else:
@@ -192,8 +300,10 @@ def review(request, get=get_from_github):
                 "visibility": request.visibility, "checks": checks,
             })
     entries.append({
-        "component": "Application", "action": "pull_request", "repository": request.repository,
-        "branch": "main", "path": PIPELINE_PATH, "checks": application_checks(get, request.repository),
+        "component": "Application", "action": "reuse_pipeline" if request.existing_pipeline_path else "pull_request",
+        "repository": request.repository, "branch": "main",
+        "path": request.existing_pipeline_path or PIPELINE_PATH,
+        "checks": application_checks(get, request.repository, request.existing_pipeline_path),
     })
     owner = request.github_owner if any(entry["action"] == "create" for entry in entries) else None
     return {"login": login, "owner": owner, "owner_checks": owner_access(get, login, owner), "entries": entries}

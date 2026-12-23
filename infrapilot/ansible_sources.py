@@ -7,11 +7,21 @@ import subprocess
 from pathlib import Path
 
 
-def ansible_checkout(repo: Path) -> Path:
+BOOTSTRAP_PLAYBOOK = "playbooks/site.yml"
+PLAYBOOK_PATH = r"^(?:[a-zA-Z0-9_][a-zA-Z0-9_.-]*/)*[a-zA-Z0-9_][a-zA-Z0-9_.-]*\.ya?ml$"
+
+
+def ansible_checkout(repo: Path, playbook: str | None = BOOTSTRAP_PLAYBOOK) -> Path:
     checkout = repo.resolve()
-    for path in ("ansible.cfg", "inventory/hosts-dev.yml", "playbooks/site.yml"):
-        if not (checkout / path).is_file():
-            raise ValueError(f"The dp-ansible checkout is missing {path}.")
+    required = ["ansible.cfg", "inventory/hosts-dev.yml"]
+    if playbook is not None:
+        if len(playbook) > 180 or not re.fullmatch(PLAYBOOK_PATH, playbook):
+            raise ValueError("Enter a repository-relative YAML path for the Ansible bootstrap playbook.")
+        required.append(playbook)
+    for path in required:
+        candidate = checkout / path
+        if not candidate.is_file() or not candidate.resolve().is_relative_to(checkout):
+            raise ValueError(f"The Ansible checkout is missing a local {path}.")
     return checkout
 
 

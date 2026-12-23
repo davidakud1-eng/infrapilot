@@ -8,7 +8,7 @@ from tempfile import TemporaryDirectory
 from urllib.parse import urlencode
 from urllib.request import build_opener
 
-from infrapilot.ansible_sources import ansible_checkout
+from infrapilot.ansible_sources import BOOTSTRAP_PLAYBOOK, ansible_checkout
 from infrapilot.bootstrap_inventory import render_inventory_vars
 from infrapilot.jenkins import RejectRedirects, get, jenkins_settings
 
@@ -52,9 +52,10 @@ def run_playbook(
     terraform_output: Path, ansible_repo: Path, *,
     execute: bool = False, require_eks: bool = False, inventory: str = "dev",
     ssh_key_file: Path | None = None, vault_password_file: Path | None = None,
+    playbook: str = BOOTSTRAP_PLAYBOOK,
 ):
     extra_vars = json.loads(render_inventory_vars(terraform_output, require_eks=require_eks))
-    checkout = ansible_checkout(ansible_repo)
+    checkout = ansible_checkout(ansible_repo, playbook)
     if inventory not in {"dev", "prod"}:
         raise ValueError("Choose the dev or prod Ansible inventory.")
     inventory_path = f"inventory/hosts-{inventory}.yml"
@@ -69,7 +70,7 @@ def run_playbook(
         variables = Path(temp) / "bootstrap-vars.json"
         variables.write_text(json.dumps(extra_vars), encoding="utf-8")
         args = [
-            "ansible-playbook", "-i", inventory_path, "playbooks/site.yml",
+            "ansible-playbook", "-i", inventory_path, playbook,
             "--extra-vars", f"@{variables}",
         ]
         if not execute:
@@ -86,11 +87,12 @@ def configure_from_output(
     terraform_output: Path, ansible_repo: Path, *,
     execute: bool = False, require_eks: bool = False, inventory: str = "dev",
     ssh_key_file: Path | None = None, vault_password_file: Path | None = None,
+    playbook: str = BOOTSTRAP_PLAYBOOK,
 ):
     settings = jenkins_settings() if execute else None
     run_playbook(
         terraform_output, ansible_repo, execute=execute, require_eks=require_eks, inventory=inventory,
-        ssh_key_file=ssh_key_file, vault_password_file=vault_password_file,
+        ssh_key_file=ssh_key_file, vault_password_file=vault_password_file, playbook=playbook,
     )
 
     if execute:

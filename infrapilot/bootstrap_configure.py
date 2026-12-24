@@ -3,6 +3,7 @@
 import json
 import os
 import subprocess
+from contextlib import ExitStack
 from pathlib import Path
 from tempfile import TemporaryDirectory
 from urllib.parse import urlencode
@@ -10,7 +11,9 @@ from urllib.request import build_opener
 
 from infrapilot.ansible_sources import BOOTSTRAP_PLAYBOOK, ansible_checkout
 from infrapilot.bootstrap_inventory import render_inventory_vars
+from infrapilot.bootstrap_vault import project_vault_config, runner_password_file, stage_bootstrap_vault
 from infrapilot.jenkins import RejectRedirects, get, jenkins_settings
+from infrapilot.preview_job import PreviewJob, preview_job_vault_variables, read_preview_job, stage_preview_job
 
 
 def check_jenkins_ready(settings=None):
@@ -52,9 +55,12 @@ def run_playbook(
     terraform_output: Path, ansible_repo: Path, *,
     execute: bool = False, require_eks: bool = False, inventory: str = "dev",
     ssh_key_file: Path | None = None, vault_password_file: Path | None = None,
-    playbook: str = BOOTSTRAP_PLAYBOOK,
+    playbook: str = BOOTSTRAP_PLAYBOOK, preview_job: PreviewJob | None = None,
 ):
+    vault_password_file = vault_password_file or runner_password_file()
     extra_vars = json.loads(render_inventory_vars(terraform_output, require_eks=require_eks))
+    if preview_job is not None:
+        extra_vars.update(preview_job.ansible_variables)
     checkout = ansible_checkout(ansible_repo, playbook)
     if inventory not in {"dev", "prod"}:
         raise ValueError("Choose the dev or prod Ansible inventory.")
@@ -87,13 +93,26 @@ def configure_from_output(
     terraform_output: Path, ansible_repo: Path, *,
     execute: bool = False, require_eks: bool = False, inventory: str = "dev",
     ssh_key_file: Path | None = None, vault_password_file: Path | None = None,
-    playbook: str = BOOTSTRAP_PLAYBOOK,
+    playbook: str = BOOTSTRAP_PLAYBOOK, project_config: Path | None = None,
 ):
-    settings = jenkins_settings() if execute else None
-    run_playbook(
-        terraform_output, ansible_repo, execute=execute, require_eks=require_eks, inventory=inventory,
-        ssh_key_file=ssh_key_file, vault_password_file=vault_password_file, playbook=playbook,
-    )
+    preview_job = read_preview_job(project_config)
+    settings = (jenkins_settings(preview_job.name) if preview_job else jenkins_settings()) if execute else None
+    vault = project_vault_config(project_config)
+    with ExitStack() as working:
+        checkout = ansible_checkout(ansible_repo, playbook)
+        if preview_job is not None:
+            checkout = working.enter_context(stage_preview_job(checkout, preview_job))
+            source_variables = preview_job_vault_variables(checkout, preview_job)
+            if source_variables:
+                vault["vault_variables"] = sorted(set(vault.get("vault_variables", ())) | set(source_variables))
+        if vault:
+            vault_password_file = vault_password_file or runner_password_file(required=True)
+        checkout = working.enter_context(stage_bootstrap_vault(checkout, vault_password_file, **vault))
+        run_playbook(
+            terraform_output, checkout, execute=execute, require_eks=require_eks, inventory=inventory,
+            ssh_key_file=ssh_key_file, vault_password_file=vault_password_file, playbook=playbook,
+            **({"preview_job": preview_job} if preview_job else {}),
+        )
 
     if execute:
         try:

@@ -13,11 +13,16 @@ import hcl2
 import yaml
 from lark.exceptions import LarkError
 
+from infrapilot.jenkins_templates import check_managed_casc
+from infrapilot.jenkins_compatibility import (
+    BRANCHES, JOB_SCRIPT_OVERRIDE, NODES, agent_labels, check_existing_contract, check_reused_pipeline, job_script_path,
+)
 from infrapilot.ansible_sources import BOOTSTRAP_PLAYBOOK, MissingCheckout, git_read, pinned_checkout
 from infrapilot.bootstrap_inventory import render_inventory_vars
 from infrapilot.github_onboarding import app_file, check_existing_pipeline, get_from_github
 from infrapilot.github_publish import PIPELINE_PATH, published_jenkins_defaults
 from infrapilot.onboarding import JENKINS_JOB_PATH, bundle
+from infrapilot.preview_job import check_preview_job_source
 
 REQUIRED_PARAMETERS = {"GIT_COMMIT", "INFRAPILOT_RUN_ID"}
 DEFAULTS = "roles/jenkins/defaults/main.yml"
@@ -140,21 +145,36 @@ def discover_jenkins_jobs(source, repository, get=get_from_github):
 
 def check_jenkins(read, pipeline, request, target):
     defaults = read(DEFAULTS)
-    if target == "github" and request.existing_ansible is None and not request.existing_pipeline_path:
-        defaults = published_jenkins_defaults(defaults.encode()).decode()
+    if target == "github" and request.existing_ansible is None and not request.existing_pipeline_path and not request.preview_job:
+        defaults = published_jenkins_defaults(defaults.encode(), request.generated_pipeline_path or PIPELINE_PATH).decode()
     config = yaml_mapping(defaults)
     job = request.jenkins_job
-    candidates = jenkins_job_repositories(config, request.repository)
-    selected = next((item for item in candidates if item.get("name") == job), None)
-    if selected is None:
-        raise ValueError(f"Jenkins job {job} must point to the selected app repository.")
-    path = request.existing_pipeline_path or (PIPELINE_PATH if target == "github" else "Jenkinsfile")
-    if config.get("jenkins_pipeline_script_path") != path:
-        raise ValueError(f"Jenkins job {job} must use {path} for this target.")
-    if selected.get("infrapilot_parameters") is not True:
-        raise ValueError(f"Jenkins job {job} must enable infrapilot_parameters.")
+    if request.preview_job:
+        check_preview_job_source(read, request.preview_job, reused=request.existing_ansible is not None)
+        path = request.preview_job.script_path
+        selected = request.preview_job.ansible_variables["jenkins_pipeline_jobs"][0]
+    else:
+        candidates = jenkins_job_repositories(config, request.repository)
+        selected = next((item for item in candidates if item.get("name") == job), None)
+        if selected is None:
+            raise ValueError(f"Jenkins job {job} must point to the selected app repository.")
+        path = request.existing_pipeline_path or ((request.generated_pipeline_path or PIPELINE_PATH) if target == "github" else "Jenkinsfile")
+        configured_path = job_script_path(config, job)
+        if configured_path != path:
+            raise ValueError(f"Jenkins job {job} currently uses {configured_path or 'an unresolved script path'}. "
+                             f"Configure the preview job to use {path} or select its configured path if it is available.")
+        if selected.get("infrapilot_parameters") is not True:
+            raise ValueError(f"Jenkins job {job} must enable infrapilot_parameters.")
+    if request.binding_policy is not None:
+        if not request.preview_job and config.get("jenkins_pipeline_branch") not in BRANCHES:
+            raise ValueError(f"Jenkins job {job} must load the reviewed pipeline from main.")
+        if request.jenkins_agent_label not in agent_labels(read(NODES)):
+            raise ValueError(f"Ansible must configure Jenkins agent label {request.jenkins_agent_label}.")
     # Inspect the declared XML without evaluating the source repository's Jinja.
-    xml = ElementTree.fromstring(re.sub(r"(?m)^\s*{%[^\n]+%}\s*$", "", read(JOB_TEMPLATE)))
+    definition = read(JOB_TEMPLATE)
+    if not request.preview_job and selected.get("script_path") and JOB_SCRIPT_OVERRIDE not in definition:
+        raise ValueError(f"The Ansible job template must use the per-job script path for {job}.")
+    xml = ElementTree.fromstring(re.sub(r"(?m)^\s*{%[^\n]+%}\s*$", "", definition))
     parameters = {
         node.findtext("name")
         for node in xml.findall(".//hudson.model.ParametersDefinitionProperty/parameterDefinitions/*")
@@ -162,11 +182,23 @@ def check_jenkins(read, pipeline, request, target):
     if request.existing_pipeline_path:
         if not REQUIRED_PARAMETERS <= parameters:
             raise ValueError("The Jenkins job template must declare GIT_COMMIT and INFRAPILOT_RUN_ID.")
-        check_existing_pipeline(get_from_github, request.repository, path)
+        existing = check_existing_pipeline(get_from_github, request.repository, path)
+        if request.preview_job and request.existing_ansible is not None:
+            check_reused_pipeline(read, existing, request)
+            return f"InfraPilot will create {job} for {path}. The selected Ansible supplies its Jenkins references."
+        if request.existing_pipeline_services is not None:
+            check_existing_contract(existing, request)
+            check_managed_casc(read, request, config)
+            return f"Jenkins job {job} uses {path}. The detected pipeline references match generated JCasC."
         return f"Jenkins job {job} uses {path}. Found the preview parameters and report archive step on main."
     declared = set(re.findall(r"(?m)^\s*string\(name: '([A-Z_]+)'", pipeline))
     if not REQUIRED_PARAMETERS <= parameters or not REQUIRED_PARAMETERS <= declared:
         raise ValueError("The Jenkins job template and proposed pipeline both need GIT_COMMIT and INFRAPILOT_RUN_ID.")
+    if request.release_policy is not None:
+        check_managed_casc(read, request, config)
+        if request.preview_job:
+            return f"InfraPilot will create {job} for {path}, with matching preview parameters and Jenkins references."
+        return f"Jenkins job {job} uses {path}, declares the preview parameters, and has matching JCasC references."
     return f"Jenkins job {job} points to {path} and declares both InfraPilot parameters."
 
 
@@ -198,7 +230,7 @@ def validate_setup(request, target):
             validation_check("Ansible", lambda: check_ansible(reader(archive, "ansible", request.existing_ansible), playbook)),
             validation_check("Jenkins", lambda: check_jenkins(
                 reader(archive, "ansible", request.existing_ansible),
-                None if request.existing_pipeline_path else archive.read("app/Jenkinsfile").decode(),
+                None if request.existing_pipeline_path else archive.read(request.pipeline_bundle_path).decode(),
                 request, target,
             )),
         ]

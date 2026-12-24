@@ -8,7 +8,7 @@ from urllib.error import HTTPError, URLError
 from urllib.parse import quote, urlencode, urljoin, urlsplit
 from urllib.request import HTTPRedirectHandler, Request, build_opener
 
-from infrapilot.evidence import BuildReport
+from infrapilot.evidence import parse_jenkins_report
 
 ARTIFACT = "infrapilot-build-report.json"
 MAX_RESPONSE = 65_536
@@ -78,7 +78,7 @@ def fetch_build_report(build_number, *, settings=None):
     ):
         raise ValueError(f"The Jenkins build did not archive {ARTIFACT}.")
 
-    report = BuildReport.model_validate_json(get(opener, build_url + "artifact/" + ARTIFACT, auth))
+    report = parse_jenkins_report(get(opener, build_url + "artifact/" + ARTIFACT, auth))
     if report.provider != "jenkins" or report.build_id != str(build_number):
         raise ValueError("The report provider or build ID does not match the Jenkins build.")
     return report, {"source": "jenkins-api", "build_url": build_url}

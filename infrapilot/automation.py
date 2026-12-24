@@ -42,11 +42,12 @@ def tick_preview(context, namespace, image_repository, *, github=None, eks=None)
         ).fetchone()["acquired"]:
             return
         conn.commit()
-        run_once(profile=profile)
+        options = {key: config[key] for key in ("release_policy", "preview_job_name") if key in config} if eks else {}
+        run_once(profile=profile, **options)
         cleanup_one(context, namespace)
         run = conn.execute(
             """
-            SELECT runs.id, runs.request, runs.automation, deployment.status AS deployment_status
+            SELECT runs.id, runs.request, runs.plan, runs.automation, deployment.status AS deployment_status
             FROM runs LEFT JOIN preview_deployments AS deployment ON deployment.run_id = runs.id
             WHERE runs.status = 'planned' AND runs.request->>'profile' = %s
               AND NOT (COALESCE(runs.automation->>'stage', '') = ANY(%s))
@@ -90,6 +91,10 @@ def advance_preview(run, config, previous, checkpoint, *, github, kind_ci=True):
     context, namespace = config["context"], config["namespace"]
     if not kind_ci and run["request"]["repository"] != config["jenkins_repository"]:
         raise ValueError("The request repository does not match the approved EKS Jenkins job.")
+    if not kind_ci and (run.get("plan") or {}).get("release_policy") != config.get("release_policy"):
+        raise ValueError("The reviewed release policy changed. Queue a new preview for this policy.")
+    if not kind_ci and (run.get("plan") or {}).get("preview_job_name") != config.get("preview_job_name"):
+        raise ValueError("The approved Jenkins preview job changed. Queue a new preview for this job.")
     status = run["deployment_status"]
     if status == "ready":
         return {"stage": "ready"}

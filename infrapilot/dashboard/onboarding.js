@@ -30,18 +30,20 @@ const sourceFields = {
 };
 const terraformSettings = document.querySelector("#generated-terraform-fields");
 const ansibleSettings = document.querySelector("#generated-ansible-fields");
-const generatedJobFields = document.querySelector("#generated-jenkins-job-fields");
-const existingJobFields = document.querySelector("#existing-jenkins-job-fields");
 const generatedJobName = form.elements.generated_jenkins_job;
-const existingJobName = form.elements.ansible_jenkins_job;
 const pipelineMode = form.elements.pipeline_mode;
 const pipelineGeneration = document.querySelector("#pipeline-generation-fields");
+const generatedCredentialFields = form.querySelectorAll("[data-generated-pipeline-settings]");
 const existingPipelineFields = document.querySelector("#existing-pipeline-fields");
 const publicationNote = document.querySelector("#pipeline-publication-note");
 const publishHeading = document.querySelector("#publish-heading");
 const validationTargetFields = document.querySelector("#validation-target-fields");
 const releaseButton = document.querySelector("#read-release-settings");
 const releaseStatus = document.querySelector("#release-settings-status");
+const previewJenkinsfileButton = document.querySelector("#preview-jenkinsfile");
+const previewJenkinsfileStatus = document.querySelector("#jenkinsfile-preview-status");
+const previewJenkinsfileCode = document.querySelector("#jenkinsfile-preview-code");
+let previewJenkinsfileRevision = 0;
 const setupPanels = [...document.querySelectorAll("[data-setup-panel]")];
 const setupSteps = [...document.querySelectorAll("[data-setup-step]")];
 const setupSummary = document.querySelector("#setup-summary");
@@ -117,21 +119,52 @@ const formatHelp = {
   ami_id: "Use an AMI ID such as ami-028ba4d4ccb4b7b72.",
   dockerhub_repository: "Use a lowercase namespace/image name.",
   repository_url: "Use the HTTPS URL of the Artifactory Maven repository.",
+  vault_file: "Enter an absolute Linux or WSL path ending in .yml or .yaml.",
 };
 
-function updateArtifactFields() {
-  const enabled = artifactMode.value === "artifactory";
-  for (const field of form.querySelectorAll("[data-artifactory]")) {
-    field.hidden = !enabled;
-    const input = field.querySelector("input");
-    input.disabled = !enabled;
-    input.required = enabled;
+function updateReleaseFields() {
+  const enabled = {
+    sonar: form.elements.release_sonar_enabled.checked,
+    snyk: form.elements.release_snyk_enabled.checked,
+    artifactory: artifactMode.value === "artifactory",
+  };
+  document.querySelector("#release-lookup").hidden = !enabled.sonar && !enabled.snyk;
+  for (const [field, selected] of Object.entries(enabled)) {
+    const section = form.querySelector(field === "artifactory" ? "[data-artifactory]" : `#${field}-release-fields`);
+    section.hidden = section.disabled = !selected;
+  }
+}
+
+const existingPipelineMappings = document.querySelector("#jenkins-reuse-mappings");
+const jenkinsSourceInspection = document.querySelector("#jenkins-source-inspection");
+const jenkinsSourceStatus = document.querySelector("#jenkins-source-status");
+const jenkinsInspectButton = document.querySelector("#inspect-jenkins-source");
+let verifiedJenkinsSource = "";
+let detectedVaultVariables = [];
+let jenkinsSourceRevision = 0;
+let pendingJenkinsSource = "";
+const reusableServices = ["sonar", "snyk", "artifactory"];
+
+function updateExistingPipelineMappings() {
+  for (const service of reusableServices) {
+    const target = form.querySelector(`[data-reuse-mapping="${service}"]`);
+    target.hidden = target.disabled = !form.elements[`reuse_${service}_enabled`].checked;
   }
 }
 
 function updatePipelineFields() {
   const reuse = pipelineMode.value === "existing";
+  const existingAnsible = ansibleMode.value === "existing";
+  const generatedTargets = document.querySelector("#jenkins-generated-targets");
+  const bootstrapSettings = document.querySelector("#jenkins-bootstrap-settings");
+  generatedTargets.hidden = generatedTargets.disabled = reuse;
+  bootstrapSettings.hidden = bootstrapSettings.disabled = existingAnsible;
+  existingPipelineMappings.hidden = existingPipelineMappings.disabled = !reuse || existingAnsible;
+  jenkinsSourceInspection.hidden = !reuse && !existingAnsible;
+  updateExistingPipelineMappings();
   pipelineGeneration.hidden = pipelineGeneration.disabled = reuse;
+  for (const fields of generatedCredentialFields) fields.hidden = fields.disabled = reuse;
+  document.querySelector("#jenkinsfile-preview").hidden = reuse;
   existingPipelineFields.hidden = form.elements.existing_pipeline_path.disabled = !reuse;
   validationTargetFields.hidden = reuse;
   const publishable = !reuse || terraformMode.value !== "existing" || ansibleMode.value !== "existing";
@@ -139,7 +172,7 @@ function updatePipelineFields() {
   publicationNote.textContent = reuse
     ? (publishable ? "Publish generated platform repositories and reuse the app’s Jenkinsfile."
       : "All sources are reused. Download the bundle to keep this configuration.")
-    : "Publish generated repositories and open a draft PR for Jenkinsfile.infrapilot.";
+    : `Publish generated repositories and open a draft PR for ${form.elements.generated_pipeline_path.value.trim() || "Jenkinsfile.infrapilot"}.`;
   updateSetupSummary();
 }
 
@@ -150,8 +183,7 @@ function updateSourceFields() {
   sourceFields.ansible.hidden = sourceFields.ansible.disabled = !useExistingAnsible;
   terraformSettings.hidden = terraformSettings.disabled = useExistingTerraform;
   ansibleSettings.hidden = form.elements.dockerhub_username.disabled = useExistingAnsible;
-  generatedJobFields.hidden = generatedJobName.disabled = useExistingAnsible;
-  existingJobFields.hidden = existingJobName.disabled = !useExistingAnsible;
+
   githubDestinations.hidden = useExistingTerraform && useExistingAnsible;
   updatePipelineFields();
 }
@@ -168,8 +200,10 @@ form.addEventListener("change", event => {
 updateSourceFields();
 pipelineMode.addEventListener("change", updatePipelineFields);
 
-artifactMode.addEventListener("change", updateArtifactFields);
-updateArtifactFields();
+for (const control of [artifactMode, form.elements.release_sonar_enabled, form.elements.release_snyk_enabled]) {
+  control.addEventListener("change", updateReleaseFields);
+}
+updateReleaseFields();
 
 function validationMessage(error) {
   const field = error.loc.at(-1);
@@ -186,6 +220,49 @@ function validationMessage(error) {
   return `${label} — ${message.replace(/\.$/, "")}.`;
 }
 
+for (const service of reusableServices) {
+  form.elements[`reuse_${service}_enabled`].addEventListener("change", updateExistingPipelineMappings);
+}
+
+function selectedExistingServices() {
+  return reusableServices.filter(service => form.elements[`reuse_${service}_enabled`].checked);
+}
+
+function jenkinsVaultVariables() {
+  const names = Object.values(readJenkinsBindings()).map(binding => binding.vault_variable);
+  if (ansibleMode.value === "existing") {
+    if (verifiedJenkinsSource === JSON.stringify(jenkinsSourceRequest())) names.push(...detectedVaultVariables);
+  } else {
+    names.push(form.elements.jenkins_admin_password_variable.value.trim(), form.elements.jenkins_admin_api_variable.value.trim());
+  }
+  return [...new Set(names)].sort();
+}
+
+function readJenkinsBindings() {
+  const reuse = pipelineMode.value === "existing";
+  if (reuse && ansibleMode.value === "existing") return {};
+  const prefix = reuse ? "reuse" : "release";
+  const selected = selectedExistingServices();
+  const fields = form.elements;
+  const enabled = {
+    github: true, dockerhub: true,
+    sonar: reuse ? selected.includes("sonar") : fields.release_sonar_enabled.checked,
+    snyk: reuse ? selected.includes("snyk") : fields.release_snyk_enabled.checked,
+    artifactory: reuse ? selected.includes("artifactory") : artifactMode.value === "artifactory",
+  };
+  const bindings = {};
+  for (const [name, selected] of Object.entries(enabled)) {
+    if (!selected) continue;
+    const installation = fields[`${prefix}_${name}_installation`];
+    bindings[name] = {
+      credential_id: fields[`${prefix}_${name}_credential_id`].value.trim(),
+      vault_variable: fields[`${prefix}_${name}_vault_variable`].value.trim(),
+      ...(installation ? {installation: installation.value.trim()} : {}),
+    };
+  }
+  return bindings;
+}
+
 function readSettings() {
   for (const input of form.querySelectorAll("input:not([type=file])")) {
     input.value = input.value.trim();
@@ -196,8 +273,9 @@ function readSettings() {
     github_connection_name, github_source_owner, aws_profile,
     eks_node_minimum, eks_node_desired, eks_node_maximum,
     terraform_repository, terraform_commit, terraform_directory,
-    ansible_repository, ansible_commit, ansible_directory, ansible_playbook, ansible_jenkins_job, generated_jenkins_job, ...settings
+    ansible_repository, ansible_commit, ansible_directory, ansible_playbook, generated_jenkins_job, ...settings
   } = Object.fromEntries(new FormData(form));
+  settings.dedicated_preview_job = true;
   if (terraform_mode === "existing") {
     settings.existing_terraform = {
       repository: terraform_repository, commit: terraform_commit.toLowerCase(), directory: terraform_directory,
@@ -213,12 +291,17 @@ function readSettings() {
   if (ansible_mode === "existing") {
     settings.existing_ansible = {
       repository: ansible_repository, commit: ansible_commit.toLowerCase(),
-      directory: ansible_directory, jenkins_job: ansible_jenkins_job,
+      directory: ansible_directory,
       ...(ansible_playbook && ansible_playbook !== "playbooks/site.yml" ? {playbook: ansible_playbook} : {}),
     };
-  } else if (generated_jenkins_job) {
-    settings.generated_jenkins_job = generated_jenkins_job;
   }
+  if (generated_jenkins_job) settings.generated_jenkins_job = generated_jenkins_job;
+  if (pipeline_mode === "existing" && ansible_mode === "generate") {
+    settings.jenkins_bindings = readJenkinsBindings();
+    settings.existing_pipeline_services = selectedExistingServices();
+    settings.jenkins_agent_label = form.elements.reuse_agent_label.value.trim();
+  }
+  if (settings.generated_pipeline_path === "Jenkinsfile.infrapilot") delete settings.generated_pipeline_path;
   if (key_source === "manual") settings.key_pair = manual_key_pair;
   if (key_source === "file") settings.ssh_public_key = publicKeyFromFile;
   if (key_source === "paste") settings.ssh_public_key = publicKeyValue(publicKeyText.value);
@@ -230,9 +313,30 @@ function readSettings() {
     delete settings[manualField];
   }
   settings.duration = Number(settings.duration);
+  if (!settings.vault_file) delete settings.vault_file;
   if (verifiedConnection) settings.github_connection = verifiedConnection;
-  if (artifact_mode === "artifactory") {
-    settings.artifactory = {repository_url: artifact_url, username: artifact_user};
+  for (const name of Object.keys(settings)) {
+    if (name.startsWith("release_") || name.startsWith("reuse_")) delete settings[name];
+  }
+  if (pipeline_mode === "generate") {
+    const fields = form.elements;
+    const artifactory = artifact_mode === "artifactory";
+    const sonar = fields.release_sonar_enabled.checked;
+    const snyk = fields.release_snyk_enabled.checked;
+    settings.release_policy = {
+      sonar, snyk, artifactory,
+      minimum_line: fields.release_minimum_line.value === "" ? null : fields.release_minimum_line.valueAsNumber,
+      minimum_branch: fields.release_minimum_branch.value === "" ? null : fields.release_minimum_branch.valueAsNumber,
+      snyk_severity: snyk ? fields.release_snyk_severity.value : "high",
+      snyk_monitor: snyk && fields.release_snyk_monitor.checked,
+      trivy_timeout: fields.release_trivy_timeout.valueAsNumber,
+      trivy_ignore_file: fields.release_trivy_ignore_file.value || null,
+      trivy_severity: fields.release_trivy_severity.value,
+      trivy_ignore_unfixed: fields.release_trivy_unfixed.value === "ignore",
+    };
+    settings.jenkins_bindings = readJenkinsBindings();
+    if (!settings.snyk_project) delete settings.snyk_project;
+    if (artifactory) settings.artifactory = {repository_url: artifact_url, username: artifact_user};
   }
   return settings;
 }
@@ -240,7 +344,7 @@ function readSettings() {
 async function post(path, data) {
   const route = path.split("?")[0];
   const needsGitHub = ["/onboarding/source-choices", "/onboarding/release-settings", "/onboarding/github-review",
-    "/onboarding/github-publish-preview", "/onboarding/github-publish", "/onboarding/jenkins-job-choices"].includes(route)
+    "/onboarding/github-publish-preview", "/onboarding/github-publish", "/onboarding/jenkins-job-choices", "/onboarding/pipeline-compatibility"].includes(route)
     || route === "/onboarding/validate" && Boolean(data.existing_pipeline_path);
   if (needsGitHub && !verifiedConnection) {
     throw new Error("Verify a GitHub connection in Application first.");
@@ -255,6 +359,84 @@ async function post(path, data) {
   }
   return response;
 }
+
+function jenkinsSourceRequest() {
+  const fields = form.elements;
+  return {
+    repository: fields.repository.value.trim(), github_connection: verifiedConnection,
+    ...(pipelineMode.value === "existing" ? {pipeline: fields.existing_pipeline_path.value.trim()} : {}),
+    ...(ansibleMode.value === "existing" ? {ansible: {
+      repository: fields.ansible_repository.value.trim(),
+      commit: fields.ansible_commit.value.trim().toLowerCase(),
+      directory: fields.ansible_directory.value.trim(),
+    }} : {}),
+  };
+}
+
+async function loadPreviewSettings({refresh = false} = {}) {
+  const {ansible, pipeline, ...connection} = jenkinsSourceRequest();
+  if ((!ansible && !pipeline) || !verifiedConnection || !connection.repository) return;
+  if (ansible && (!ansible.repository || !/^[a-f0-9]{40}$/.test(ansible.commit))) return;
+  const key = JSON.stringify(jenkinsSourceRequest());
+  if (key === pendingJenkinsSource || (!refresh && key === verifiedJenkinsSource)) return;
+  pendingJenkinsSource = key;
+  const revision = ++jenkinsSourceRevision;
+  jenkinsInspectButton.disabled = true;
+  jenkinsSourceStatus.textContent = "Checking the selected Jenkins sources…";
+  try {
+    const [role, script] = await Promise.all([
+      ansible ? post("/onboarding/pipeline-compatibility", {...connection, ansible}).then(response => response.json()) : null,
+      pipeline ? post("/onboarding/pipeline-compatibility", {...connection, pipeline}).then(response => response.json()) : null,
+    ]);
+    if (key !== JSON.stringify(jenkinsSourceRequest()) || revision !== jenkinsSourceRevision) return;
+    const fields = form.elements;
+    const source = pipeline ? (ansible ? null : script) : role;
+    if (source) {
+      const prefix = pipeline ? "reuse" : "release";
+      for (const [service, binding] of Object.entries(source.bindings)) {
+        for (const [name, value] of Object.entries(binding)) {
+          const field = fields[`${prefix}_${service}_${name}`];
+          if (field && value && (!pipeline || name !== "vault_variable")) field.value = value;
+        }
+      }
+    }
+    if (pipeline) {
+      if (!ansible) {
+        for (const service of reusableServices) fields[`reuse_${service}_enabled`].checked = script.services.includes(service);
+        if (script.agent) fields.reuse_agent_label.value = script.agent;
+        updateExistingPipelineMappings();
+      }
+      if (script.image_repository) fields.dockerhub_repository.value = script.image_repository;
+    } else if (role?.agent_labels) {
+      const preferred = role.agent_labels.includes("build-agent") ? "build-agent"
+        : role.agent_labels.includes("docker") ? "docker" : null;
+      if (preferred) fields.jenkins_agent_label.value = preferred;
+    }
+    detectedVaultVariables = role?.vault_variables ?? [];
+    verifiedJenkinsSource = key;
+    fields.dockerhub_repository.dispatchEvent(new Event("input", {bubbles: true}));
+    updatePipelineFields();
+    jenkinsSourceStatus.textContent = "Source settings loaded. Review the preview job and validate setup before publishing.";
+  } catch (error) {
+    if (revision === jenkinsSourceRevision) jenkinsSourceStatus.textContent = error.message;
+  } finally {
+    if (revision === jenkinsSourceRevision) {
+      pendingJenkinsSource = "";
+      jenkinsInspectButton.disabled = false;
+    }
+  }
+}
+
+jenkinsInspectButton.addEventListener("click", () => loadPreviewSettings({refresh: true}));
+function loadVisiblePreviewSettings() {
+  if (!document.querySelector("[aria-labelledby=delivery-heading]").hidden) loadPreviewSettings();
+}
+document.addEventListener("infrapilot:setup-step", loadVisiblePreviewSettings);
+document.addEventListener("infrapilot:github-verified", loadVisiblePreviewSettings);
+form.addEventListener("change", event => {
+  if (["existing_pipeline_path", "pipeline_mode", "ansible_mode"].includes(event.target.name)
+      && !document.querySelector("[aria-labelledby=delivery-heading]").hidden) loadPreviewSettings();
+});
 
 function showCustomValue(input, enabled) {
   input.parentElement.hidden = input.disabled = !enabled;
@@ -747,14 +929,14 @@ form.addEventListener("input", () => {
 });
 
 reviewButton.addEventListener("click", async () => {
-  const {name, repository, existing_terraform, existing_ansible, existing_pipeline_path, github_connection} = readSettings();
+  const {name, repository, existing_terraform, existing_ansible, existing_pipeline_path, generated_pipeline_path, github_connection} = readSettings();
   const current = ++reviewRevision;
   reviewResult.replaceChildren();
   reviewStatus.textContent = "Checking GitHub…";
   reviewButton.disabled = true;
   try {
     const response = await post("/onboarding/github-review", {
-      name, repository, existing_terraform, existing_ansible, existing_pipeline_path, github_connection,
+      name, repository, existing_terraform, existing_ansible, existing_pipeline_path, generated_pipeline_path, github_connection,
       github_owner: githubDestinations.hidden ? undefined : form.elements.github_owner.value || undefined,
       visibility: form.elements.github_visibility.value,
     });
@@ -886,6 +1068,12 @@ publishButton.addEventListener("click", async () => {
 });
 
 
+function defaultPreviewJobName() {
+  const project = form.elements.name.value.trim();
+  const environment = form.elements.environment.value.trim();
+  return project && environment ? `infrapilot-${project}-${environment}` : "";
+}
+
 function updateSetupSummary() {
   const fields = form.elements;
   const entries = [
@@ -895,12 +1083,18 @@ function updateSetupSummary() {
     ["Environment", fields.environment.value || "—"],
     ["Terraform", terraformMode.value === "existing" ? fields.terraform_repository.value || "Existing repository" : "Generate files"],
     ["Ansible", ansibleMode.value === "existing" ? fields.ansible_repository.value || "Existing repository" : "Generate files"],
-    ["Jenkins job", (ansibleMode.value === "existing" ? existingJobName.value.trim()
-      : generatedJobName.value.trim() || fields.name.value.trim()) || "—"],
+    ["Preview job", generatedJobName.value.trim() || defaultPreviewJobName() || "—"],
     ["Pipeline", pipelineMode.value === "existing" ? fields.existing_pipeline_path.value || "Existing Jenkinsfile" : "Generate InfraPilot pipeline"],
+    ["Jenkinsfile path", pipelineMode.value === "existing" ? fields.existing_pipeline_path.value
+      : fields.generated_pipeline_path.value],
+    ["Jenkins agent", (pipelineMode.value === "generate" ? fields.jenkins_agent_label.value
+      : ansibleMode.value === "generate" ? fields.reuse_agent_label.value : "From existing Jenkinsfile") || "—"],
+    ["Encrypted Ansible Vault", fields.vault_file.value.trim() || "Vault in the Ansible checkout"],
+    ["Maven publishing", pipelineMode.value === "existing" ? "Defined by the existing Jenkinsfile"
+      : artifactMode.value === "artifactory" ? "JFrog Artifactory" : "Skipped"],
     ["GitHub changes", githubChanges()],
   ];
-  generatedJobName.placeholder = fields.name.value.trim() || "Project name";
+  generatedJobName.placeholder = defaultPreviewJobName() || "Preview job name";
   if (terraformMode.value === "generate") {
     const project = fields.name.value.trim();
     const environment = fields.environment.value.trim();
@@ -913,10 +1107,47 @@ function updateSetupSummary() {
     entries.splice(5, 0, ["Terraform root", fields.terraform_directory.value || "—"]);
   }
   if (ansibleMode.value === "existing") {
-    entries.splice(-3, 0, ["Ansible root", fields.ansible_directory.value || "—"],
+    entries.splice(-4, 0, ["Ansible root", fields.ansible_directory.value || "—"],
       ["Playbook", fields.ansible_playbook.value || "—"]);
   }
   renderSummary(setupSummary, entries);
+  if (pipelineMode.value === "generate") {
+    const mapping = name => {
+      const installation = fields[`release_${name}_installation`]?.value.trim();
+      const credential = fields[`release_${name}_credential_id`].value.trim() || "—";
+      const variable = fields[`release_${name}_vault_variable`].value.trim() || "—";
+      return [installation, `Jenkins credential ${credential}`, `Vault variable ${variable}`].filter(Boolean).join(" · ");
+    };
+    const limits = [
+      fields.release_minimum_line.value && `line ≥ ${fields.release_minimum_line.value}%`,
+      fields.release_minimum_branch.value && `branch ≥ ${fields.release_minimum_branch.value}%`,
+    ].filter(Boolean);
+    entries.push(
+      ["Pipeline order", [
+        "Maven tests and JUnit results", fields.release_snyk_enabled.checked && "Snyk",
+        "Package and JaCoCo", "Executable JAR health check", fields.release_sonar_enabled.checked && "SonarCloud",
+        artifactMode.value === "artifactory" && "Artifactory", "Docker build", "Local Trivy scan",
+        "Docker Hub push", "Published digest scan", "InfraPilot report",
+      ].filter(Boolean).join(" → ")],
+      ["Maven tests", "Required"],
+      ["JaCoCo coverage", limits.length ? limits.join(" · ") : "Required, with measured line coverage"],
+      ["Trivy", `Required locally before push and on the published digest · ${fields.release_trivy_severity.selectedOptions[0]?.textContent || "—"} · ${fields.release_trivy_unfixed.selectedOptions[0]?.textContent || "—"} · ${fields.release_trivy_timeout.value} min · ${fields.release_trivy_ignore_file.value || "No ignore file"}`],
+      ["GitHub checkout", mapping("github")],
+      ["Docker Hub", `${fields.dockerhub_repository.value || "—"} · ${mapping("dockerhub")}`],
+      ["SonarCloud", fields.release_sonar_enabled.checked
+        ? `${fields.sonar_organization.value || "—"} / ${fields.sonar_project.value || "—"} · ${mapping("sonar")}` : "Disabled"],
+      ["Snyk", fields.release_snyk_enabled.checked
+        ? `${fields.snyk_organization.value || "—"} / ${fields.snyk_project.value || fields.name.value || "—"} · block at ${fields.release_snyk_severity.value} · monitor ${fields.release_snyk_monitor.checked ? "on" : "off"} · ${mapping("snyk")}` : "Disabled"],
+    );
+    if (artifactMode.value === "artifactory") {
+      entries.push(["Artifactory", `${fields.artifact_url.value || "—"} · ${fields.artifact_user.value || "—"} · ${mapping("artifactory")}`]);
+    }
+  }
+  if (pipelineMode.value === "existing" && ansibleMode.value === "generate") {
+    for (const [service, binding] of Object.entries(readJenkinsBindings())) {
+      entries.push([`${service} credential`, [binding.installation, binding.credential_id, binding.vault_variable].filter(Boolean).join(" · ")]);
+    }
+  }
   renderSummary(document.querySelector("#review-summary"), entries);
   document.querySelector("#heading-project-name").textContent = fields.name.value.trim() || "a project";
 }
@@ -972,11 +1203,7 @@ function checkPanel(index) {
   for (let parent = invalid.parentElement; parent !== panel; parent = parent.parentElement) {
     if (parent.tagName === "DETAILS") parent.open = true;
   }
-  if (invalid === existingJobName && document.querySelector("#existing-jenkins-job-manual").hidden) {
-    document.querySelector("#existing-jenkins-job-status").focus();
-  } else {
-    invalid.reportValidity();
-  }
+  invalid.reportValidity();
   return false;
 }
 
@@ -1003,14 +1230,16 @@ const clearDraft = document.querySelector("#clear-draft");
 const draftFields = [
   "name", "repository", "environment", "duration", "terraform_mode", "ansible_mode", "pipeline_mode",
   "terraform_repository", "terraform_commit", "terraform_directory", "ansible_repository", "ansible_commit",
-  "ansible_directory", "ansible_playbook", "ansible_jenkins_job", "generated_jenkins_job", "existing_pipeline_path", "state_bucket",
+  "ansible_directory", "ansible_playbook", "generated_jenkins_job", "existing_pipeline_path", "state_bucket",
   "admin_cidr", "aws_profile", "region", "az_a", "az_b", "key_source", "key_pair", "manual_key_pair", "ami_mode", "ami_id",
   "host_type", "build_agent_type", "ops_type", "eks_node_type",
   "eks_node_minimum", "eks_node_desired", "eks_node_maximum",
   "host_type_manual", "build_agent_type_manual", "ops_type_manual", "eks_node_type_manual",
   "dockerhub_repository", "dockerhub_username", "artifact_mode", "artifact_url", "artifact_user",
-  "sonar_project", "sonar_organization", "snyk_organization", "validation_target", "github_owner", "github_visibility",
-  "github_source_owner",
+  "sonar_project", "sonar_organization", "snyk_organization", "snyk_project", "validation_target", "github_owner", "github_visibility",
+  "github_source_owner", "vault_file", "generated_pipeline_path", "jenkins_agent_label",
+  "jenkins_admin_username", "jenkins_admin_password_variable", "jenkins_admin_api_variable",
+  ...[...form.querySelectorAll("[name^=release_], [name^=reuse_]")].map(control => control.name),
 ];
 const dynamicDraftOptions = {
   aws_profile: /^[A-Za-z0-9_][A-Za-z0-9_.@+=,-]{0,127}$/,
@@ -1039,7 +1268,8 @@ function restoreDraft() {
         if (name === "ami_mode") regionalAmis.append(new Option(value));
         else control.add(new Option(value));
       }
-      control.value = value;
+      if (control.type === "checkbox") control.checked = value === "true";
+      else control.value = value;
     }
     amiRegion = awsRegion.value;
     for (const control of computeSelectors) {
@@ -1047,7 +1277,7 @@ function restoreDraft() {
     }
     showCustomValue(form.elements.ami_id, amiMode.value === "custom");
     updateKeySource();
-    updateArtifactFields();
+    updateReleaseFields();
     updateSourceFields();
     draftStatus.textContent = "Local draft restored";
     clearDraft.hidden = false;
@@ -1059,7 +1289,10 @@ function restoreDraft() {
 function saveDraft(event) {
   if (!draftFields.includes(event.target.name) && event.target !== connectionSelect) return;
   try {
-    const draft = Object.fromEntries(draftFields.map(name => [name, form.elements.namedItem(name)?.value ?? ""]));
+    const draft = Object.fromEntries(draftFields.map(name => {
+      const control = form.elements.namedItem(name);
+      return [name, control?.type === "checkbox" ? String(control.checked) : control?.value ?? ""];
+    }));
     if (savedConnection) draft.github_connection = savedConnection;
     localStorage.setItem(draftKey, JSON.stringify(draft));
     draftStatus.textContent = "Draft saved locally";
@@ -1102,7 +1335,7 @@ releaseButton.addEventListener("click", async () => {
     }
     let filled = 0;
     for (const name of ["sonar_project", "sonar_organization", "snyk_organization"]) {
-      if (!form.elements[name].value.trim() && typeof result[name] === "string") {
+      if (!form.elements[name].matches(":disabled") && !form.elements[name].value.trim() && typeof result[name] === "string") {
         form.elements[name].value = result[name];
         form.elements[name].dispatchEvent(new Event("input", {bubbles: true}));
         filled++;
@@ -1165,3 +1398,32 @@ async function verifyGitHubConnection({initial = false} = {}) {
 connectionSelect.addEventListener("change", () => verifyGitHubConnection());
 connectionCheck.addEventListener("click", () => verifyGitHubConnection());
 verifyGitHubConnection({initial: true});
+
+function clearJenkinsfilePreview() {
+  previewJenkinsfileRevision++;
+  previewJenkinsfileCode.hidden = true;
+  previewJenkinsfileCode.textContent = "";
+  previewJenkinsfileStatus.textContent = "";
+}
+
+form.addEventListener("input", clearJenkinsfilePreview);
+form.addEventListener("change", clearJenkinsfilePreview);
+previewJenkinsfileButton.addEventListener("click", async () => {
+  if (pipelineMode.value !== "generate" || !validateSetupFields()) return;
+  clearJenkinsfilePreview();
+  const current = previewJenkinsfileRevision;
+  previewJenkinsfileButton.disabled = true;
+  previewJenkinsfileStatus.textContent = "Rendering the Jenkinsfile…";
+  try {
+    const response = await post("/onboarding/jenkinsfile-preview", readSettings());
+    const code = await response.text();
+    if (current !== previewJenkinsfileRevision) return;
+    previewJenkinsfileCode.textContent = code;
+    previewJenkinsfileCode.hidden = false;
+    previewJenkinsfileStatus.textContent = "Preview ready.";
+  } catch (error) {
+    if (current === previewJenkinsfileRevision) previewJenkinsfileStatus.textContent = error.message;
+  } finally {
+    previewJenkinsfileButton.disabled = false;
+  }
+});

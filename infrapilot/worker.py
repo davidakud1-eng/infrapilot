@@ -5,7 +5,7 @@ from psycopg.types.json import Jsonb
 from infrapilot.db import connect
 
 
-def run_once(demo_gate="unavailable", profile=None):
+def run_once(demo_gate="unavailable", profile=None, *, release_policy=None, preview_job_name=None):
     if demo_gate not in {"pass", "fail", "unavailable"}:
         raise ValueError("Invalid demo gate outcome.")
 
@@ -31,6 +31,11 @@ def run_once(demo_gate="unavailable", profile=None):
         provider = {"jenkins-kind": "jenkins", "jenkins-eks": "jenkins", "github-actions-kind": "github_actions"}.get(
             run["request"].get("profile")
         )
+        if run["request"].get("profile") == "jenkins-eks":
+            if release_policy is not None:
+                plan["release_policy"] = release_policy
+            if preview_job_name is not None:
+                plan["preview_job_name"] = preview_job_name
         if provider:
             plan.pop("release_gate")
             plan["steps"][0] = f"{provider}_release_evidence"

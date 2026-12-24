@@ -33,6 +33,7 @@ class GitHubReviewRequest(BaseModel):
     existing_terraform: ExistingSource | None = None
     existing_ansible: ExistingAnsible | None = None
     existing_pipeline_path: ExistingPipelinePath | None = None
+    generated_pipeline_path: ExistingPipelinePath | None = None
     github_connection: GitHubSelection | None = None
 
     @model_validator(mode="after")
@@ -242,7 +243,7 @@ def read_release_settings(repository, get=get_from_github):
     return settings
 
 
-def application_checks(get, repository, existing_pipeline_path=None):
+def application_checks(get, repository, existing_pipeline_path=None, generated_pipeline_path=PIPELINE_PATH):
     repo = f"repos/{repository}"
     metadata = get(repo)
     if metadata.status != 200:
@@ -264,7 +265,7 @@ def application_checks(get, repository, existing_pipeline_path=None):
     branch = get(f"{repo}/branches/main")
     if branch.status != 200:
         return checks + [unavailable(branch, "The main branch required by the preset")]
-    pipeline = get(f"{repo}/contents/{PIPELINE_PATH}?ref=main")
+    pipeline = get(f"{repo}/contents/{quote(generated_pipeline_path)}?ref=main")
     if pipeline.status == 200:
         checks.append(check("review", "The InfraPilot pipeline file already exists on main. Review the conflict before publishing."))
     elif pipeline.status == 404:
@@ -302,8 +303,10 @@ def review(request, get=get_from_github):
     entries.append({
         "component": "Application", "action": "reuse_pipeline" if request.existing_pipeline_path else "pull_request",
         "repository": request.repository, "branch": "main",
-        "path": request.existing_pipeline_path or PIPELINE_PATH,
-        "checks": application_checks(get, request.repository, request.existing_pipeline_path),
+        "path": request.existing_pipeline_path or request.generated_pipeline_path or PIPELINE_PATH,
+        "checks": application_checks(
+            get, request.repository, request.existing_pipeline_path, request.generated_pipeline_path or PIPELINE_PATH,
+        ),
     })
     owner = request.github_owner if any(entry["action"] == "create" for entry in entries) else None
     return {"login": login, "owner": owner, "owner_checks": owner_access(get, login, owner), "entries": entries}

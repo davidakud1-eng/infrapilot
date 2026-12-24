@@ -1,10 +1,10 @@
 pipeline {
-    agent { label 'build-agent' }
+    agent { label '@@JENKINS_AGENT_LABEL@@' }
 
     options {
         disableConcurrentBuilds()
         timestamps()
-    }
+@@MANAGED_OPTIONS@@    }
 
     parameters {
         string(name: 'GIT_COMMIT', defaultValue: '', description: 'Exact app commit for an InfraPilot preview.')
@@ -38,26 +38,15 @@ pipeline {
             }
         }
 
-        stage('Verify application') {
-            steps {
-                sh 'mvn -B clean verify'
-                sh 'test -s target/site/jacoco/jacoco.xml'
-                snykSecurity(organisation: '@@SNYK_ORGANIZATION@@', projectName: '@@PROJECT@@',
-                    severity: 'high', snykInstallation: 'DP-Snyk', snykTokenId: 'snyk-token',
-                    failOnError: true, failOnIssues: true, monitorProjectOnBuild: false)
-                withSonarQubeEnv('DP-SonarCloud') {
-                    sh 'mvn -B sonar:sonar -Dsonar.qualitygate.wait=true -Dsonar.projectKey=@@SONAR_PROJECT@@ -Dsonar.organization=@@SONAR_ORGANIZATION@@'
-                }
-            }
-        }
+@@VERIFY_APP@@
 
-        stage('Build image') {
+@@BEFORE_IMAGE@@        stage('Build image') {
             steps {
                 sh 'docker build --tag "infrapilot-app:$BUILD_NUMBER" .'
             }
         }
 
 @@ARTIFACTORY_STAGE@@
-@@PUBLISH_IMAGE@@
-    }
+@@LOCAL_SCAN@@@@PUBLISH_IMAGE@@
+@@REPORT_STAGE@@    }
 }

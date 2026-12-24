@@ -6,14 +6,20 @@ import os
 import re
 import shutil
 import subprocess
-from contextlib import contextmanager
+from contextlib import ExitStack, contextmanager
 from pathlib import Path
 
 from infrapilot.ansible_sources import BOOTSTRAP_PLAYBOOK, ansible_checkout
 from infrapilot.bootstrap_configure import check_jenkins_ready, run_playbook
 from infrapilot.bootstrap_inventory import render_inventory_vars
-from infrapilot.bootstrap_vault import VAULT_EXAMPLE_PATH, VAULT_PATH, verify_bootstrap_vault
+from infrapilot.bootstrap_vault import (
+    VAULT_EXAMPLE_PATH, VAULT_PATH, project_vault_config, runner_password_file,
+    stage_bootstrap_vault, verify_bootstrap_vault,
+)
 from infrapilot.jenkins import jenkins_settings
+from infrapilot.preview_job import (
+    PreviewJob, preview_job_vault_variables, read_preview_job, stage_preview_job, verify_preview_checkout,
+)
 
 
 @contextmanager
@@ -60,7 +66,7 @@ def terraform(directory, state, *arguments, capture=False):
 
 
 def create_plan(terraform_repo, ansible_repo, run_dir, *, workspace, backend_config, enable_eks,
-                playbook=BOOTSTRAP_PLAYBOOK):
+                playbook=BOOTSTRAP_PLAYBOOK, project_config=None):
     if os.name != "posix":
         raise ValueError("Run bootstrap from Linux or WSL.")
     terraform_repo = terraform_repo.resolve()
@@ -72,11 +78,22 @@ def create_plan(terraform_repo, ansible_repo, run_dir, *, workspace, backend_con
     if backend_config:
         init_args.append(f"-backend-config={backend_config.resolve(strict=True)}")
 
+    checkout = ansible_checkout(ansible_repo, playbook)
+    preview_job = read_preview_job(project_config)
+    if preview_job is not None:
+        verify_preview_checkout(checkout, preview_job)
+
+    vault = project_vault_config(project_config)
+    source_variables = preview_job_vault_variables(checkout, preview_job)
+    if source_variables:
+        vault["vault_variables"] = sorted(set(vault.get("vault_variables", ())) | set(source_variables))
     state = {
         "terraform_repo": str(terraform_repo),
-        "ansible_repo": str(ansible_checkout(ansible_repo, playbook)),
+        "ansible_repo": str(checkout),
         "ansible_playbook": playbook,
         "workspace": workspace, "enable_eks": enable_eks,
+        **vault,
+        **({"preview_job": preview_job.model_dump()} if preview_job else {}),
     }
     directory = run_dir.resolve()
     directory.mkdir(mode=0o700, exist_ok=False)
@@ -94,7 +111,7 @@ def create_plan(terraform_repo, ansible_repo, run_dir, *, workspace, backend_con
 
 def apply_plan(run_dir, approved_sha256, *, ssh_key_file=None, vault_password_file=None):
     directory = run_dir.resolve(strict=True)
-    with bootstrap_lock(directory):
+    with bootstrap_lock(directory), ExitStack() as temporary:
         state = json.loads((directory / "bootstrap.json").read_text(encoding="utf-8"))
         stage = state["stage"]
         if stage == "applying":
@@ -109,17 +126,26 @@ def apply_plan(run_dir, approved_sha256, *, ssh_key_file=None, vault_password_fi
 
         playbook = state.get("ansible_playbook", BOOTSTRAP_PLAYBOOK)
         checkout = ansible_checkout(Path(state["ansible_repo"]), playbook)
-        settings = jenkins_settings()
+        preview_job = PreviewJob.model_validate(state["preview_job"]) if "preview_job" in state else None
+        settings = jenkins_settings(preview_job.name) if preview_job else jenkins_settings()
         job_url = settings[1]
         if state.get("jenkins_job", job_url) != job_url:
             raise ValueError("The configured Jenkins job has changed since this bootstrap started.")
         if stage in {"planned", "terraform_applied"}:
+            vault_password_file = vault_password_file or runner_password_file(required=bool(state.get("vault_file") or state.get("vault_variables")))
             if shutil.which("ansible-playbook") is None:
                 raise ValueError("Install ansible-playbook on the bootstrap runner.")
             for path in (ssh_key_file, vault_password_file):
                 if path is not None and not path.is_file():
                     raise ValueError(f"Required configuration file is missing: {path}")
-            if (checkout / VAULT_PATH).exists() or (checkout / VAULT_EXAMPLE_PATH).is_file():
+            if preview_job:
+                checkout = temporary.enter_context(stage_preview_job(checkout, preview_job))
+            if state.get("vault_file") or state.get("vault_variables"):
+                checkout = temporary.enter_context(stage_bootstrap_vault(
+                    checkout, vault_password_file, vault_file=state.get("vault_file"),
+                    vault_variables=state.get("vault_variables", ()),
+                ))
+            elif (checkout / VAULT_PATH).exists() or (checkout / VAULT_EXAMPLE_PATH).is_file():
                 verify_bootstrap_vault(checkout, vault_password_file)
 
         if stage == "planned":
@@ -138,6 +164,7 @@ def apply_plan(run_dir, approved_sha256, *, ssh_key_file=None, vault_password_fi
             run_playbook(
                 output, checkout, execute=True, require_eks=state["enable_eks"],
                 ssh_key_file=ssh_key_file, vault_password_file=vault_password_file, playbook=playbook,
+                **({"preview_job": preview_job} if preview_job else {}),
             )
             save_progress(directory, state, "ansible_configured")
 

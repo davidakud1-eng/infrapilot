@@ -1,7 +1,9 @@
-from pathlib import Path
+from pathlib import Path, PurePosixPath
 from typing import Annotated, Literal
 from urllib.parse import urlsplit
 from uuid import UUID, uuid4
+
+import yaml
 
 from fastapi import FastAPI, Header, HTTPException, Query, Request, Response
 from fastapi.exception_handlers import request_validation_exception_handler
@@ -12,18 +14,20 @@ from psycopg.types.json import Jsonb
 from pydantic import BaseModel, ConfigDict, Field, SecretStr
 
 from infrapilot import catalog
+from infrapilot.bootstrap_vault import VAULT_VARIABLE
 from infrapilot.db import connect
 from infrapilot.github_connections import ConnectionName, GitHubSelection, public_connections
 from infrapilot.github_sources import SourceChoicesRequest, discover_sources
-from infrapilot.github_onboarding import GitHubReviewRequest, read_release_settings, review, use_connection
+from infrapilot.github_onboarding import GitHubReviewRequest, app_file, check_existing_pipeline, get_from_github, read_release_settings, review, use_connection
 from infrapilot.github_publish import ConfirmedPublish, PublishRequest, prepare, publish
 from infrapilot.onboarding import (
-    AWS_REGION, AWS_ZONE, GITHUB_REPOSITORY, SLUG, ExistingSource, OnboardingRequest, bundle, validate_aws_zones,
+    AWS_REGION, AWS_ZONE, GITHUB_REPOSITORY, JENKINS_JOB_PATH, SLUG, ExistingSource, ExistingPipelinePath, OnboardingRequest, VaultFilePath, bundle, render_jenkinsfile, validate_aws_zones,
 )
 from infrapilot.onboarding_aws import (
     AWS_PROFILE_NAME, STATE_BUCKET_NAME, ami_options, aws_profiles, enabled_regions,
     instance_type_options, regional_options, state_bucket_choices, verify_state_bucket,
 )
+from infrapilot.jenkins_compatibility import ansible_contract, ansible_job_path_patch, existing_pipeline_contract, job_script_path
 from infrapilot.preview_access import NO_CACHE, read_preview
 from infrapilot.setup_validation import discover_jenkins_jobs, validate_setup
 from infrapilot.vault_wsl import check_vault_on_runner
@@ -93,22 +97,26 @@ def validate_onboarding_origin(request: Request):
 class BootstrapVaultCheck(BaseModel):
     model_config = ConfigDict(extra="forbid", strict=True)
 
-    password: SecretStr = Field(min_length=1, max_length=4096)
+    password: SecretStr | None = Field(default=None, min_length=1, max_length=4096)
     project: str | None = Field(default=None, max_length=24, pattern=SLUG)
     repository: str | None = Field(default=None, max_length=181, pattern=GITHUB_REPOSITORY)
     environment: str | None = Field(default=None, max_length=20, pattern=SLUG)
     existing_ansible: ExistingSource | None = None
+    vault_file: VaultFilePath | None = None
+    variables: list[Annotated[str, Field(max_length=100, pattern=VAULT_VARIABLE)]] = Field(default_factory=list, max_length=20)
 
 
 @app.post("/onboarding/check-vault")
 def onboarding_check_vault(settings: BootstrapVaultCheck, request: Request, response: Response):
     validate_onboarding_origin(request)
     try:
-        if settings.existing_ansible is None and not (settings.project and settings.repository and settings.environment):
+        if not settings.vault_file and settings.existing_ansible is None and not (settings.project and settings.repository and settings.environment):
             raise ValueError("Fill in the project name, repository and environment above to locate generated Ansible.")
         check_vault_on_runner(
             settings.existing_ansible, project=settings.project, repository=settings.repository,
-            environment=settings.environment, password=settings.password.get_secret_value(),
+            environment=settings.environment,
+            password=settings.password.get_secret_value() if settings.password is not None else None,
+            vault_file=settings.vault_file, variables=settings.variables,
         )
     except ValueError as error:
         raise HTTPException(422, str(error)) from error
@@ -307,6 +315,61 @@ def onboarding_jenkins_job_choices(settings: JenkinsJobChoices, request: Request
     return {"jobs": jobs}
 
 
+class PipelineCompatibilityRequest(BaseModel):
+    model_config = ConfigDict(extra="forbid", strict=True, str_strip_whitespace=True)
+
+    repository: str = Field(max_length=181, pattern=GITHUB_REPOSITORY)
+    ansible: ExistingSource | None = None
+    pipeline: ExistingPipelinePath | None = None
+    job: str | None = Field(default=None, max_length=180, pattern=JENKINS_JOB_PATH)
+    patch_path: ExistingPipelinePath | None = None
+    github_connection: GitHubSelection | None = None
+
+
+@app.post("/onboarding/pipeline-compatibility")
+def onboarding_pipeline_compatibility(settings: PipelineCompatibilityRequest, request: Request, response: Response):
+    validate_onboarding_origin(request)
+    try:
+        with use_connection(settings.github_connection):
+            if settings.ansible and not settings.pipeline:
+                source = settings.ansible
+
+                def read(path):
+                    content = app_file(
+                        get_from_github, source.repository, str(PurePosixPath(source.directory) / path), source.commit,
+                    )
+                    if content is None:
+                        raise ValueError(f"The pinned Ansible checkout is missing {path}.")
+                    return content
+
+                result = ansible_contract(read)
+                if settings.job:
+                    from infrapilot.setup_validation import DEFAULTS, jenkins_job_repositories, yaml_mapping
+
+                    config = yaml_mapping(read(DEFAULTS))
+                    if not any(item.get("name") == settings.job and item.get("infrapilot_parameters") is True
+                               for item in jenkins_job_repositories(config, settings.repository)):
+                        raise ValueError("Select a Jenkins job configured for this app and preview workflow.")
+                    result["script_path"] = job_script_path(config, settings.job)
+                if settings.patch_path:
+                    if not settings.job:
+                        raise ValueError("Select the Jenkins job before downloading an Ansible change.")
+                    if app_file(get_from_github, settings.repository, settings.patch_path) is not None:
+                        raise ValueError("That Jenkinsfile already exists on main. Choose an unused preview path.")
+                    result["patch"] = ansible_job_path_patch(read, settings.job, settings.patch_path, source.directory)
+            elif settings.pipeline and not settings.ansible:
+                script = check_existing_pipeline(get_from_github, settings.repository, settings.pipeline)
+                result = existing_pipeline_contract(script)
+            else:
+                raise ValueError("Select the existing Ansible source or Jenkinsfile to inspect.")
+    except ValueError as error:
+        raise HTTPException(422, str(error)) from error
+    except (yaml.YAMLError, TypeError, AttributeError, KeyError) as error:
+        raise HTTPException(422, "The pinned Jenkins Ansible settings could not be read.") from error
+    response.headers["Cache-Control"] = "no-store"
+    return result
+
+
 @app.post("/onboarding/validate")
 def onboarding_validate(request: OnboardingRequest, http_request: Request, response: Response,
                         target: Literal["github", "bundle"] = "github"):
@@ -321,6 +384,16 @@ def onboarding_validate(request: OnboardingRequest, http_request: Request, respo
         raise HTTPException(503, str(error)) from error
     response.headers["Cache-Control"] = "no-store"
     return {"target": target, "checks": checks}
+
+
+@app.post("/onboarding/jenkinsfile-preview")
+def onboarding_jenkinsfile_preview(settings: OnboardingRequest, request: Request):
+    validate_onboarding_origin(request)
+    try:
+        script = render_jenkinsfile(settings)
+    except ValueError as error:
+        raise HTTPException(422, str(error)) from error
+    return Response(script, media_type="text/plain", headers={"Cache-Control": "no-store"})
 
 
 @app.post("/onboarding/bundle")

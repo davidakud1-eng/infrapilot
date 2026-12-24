@@ -10,7 +10,7 @@ import subprocess
 import tarfile
 from ipaddress import IPv4Network
 from pathlib import Path, PurePosixPath
-from typing import Annotated
+from typing import Annotated, Literal
 from urllib.parse import urlsplit
 from zipfile import ZIP_DEFLATED, ZipFile
 
@@ -19,6 +19,9 @@ from pydantic import BaseModel, ConfigDict, Field, field_validator, model_valida
 from infrapilot.ansible_sources import BOOTSTRAP_PLAYBOOK, PLAYBOOK_PATH
 from infrapilot.github_connections import GitHubSelection
 from infrapilot.onboarding_aws import AWS_ACCOUNT_ID, STATE_BUCKET_NAME
+from infrapilot.preview_job import DEFAULT_PREVIEW_SCRIPT, PreviewJob
+from infrapilot.release_policy import JenkinsBindings, ReleasePolicy
+from infrapilot.jenkins_templates import configure_generated_casc, managed_pipeline_values
 
 SOURCES = {
     "dp-platform-infra": "98f24c34a0decf8ebc2793ec91cfc4b15442c2ee",
@@ -28,6 +31,7 @@ SLUG = r"^[a-z][a-z0-9]*(?:-[a-z0-9]+)*$"
 NAME = r"^[a-zA-Z0-9][a-zA-Z0-9_.-]*$"
 GITHUB_REPOSITORY = r"^[a-zA-Z0-9_-]+/[a-zA-Z0-9][a-zA-Z0-9_.-]*$"
 PIPELINE_FILE = r"^[a-zA-Z0-9_][a-zA-Z0-9_.-]*(?:/[a-zA-Z0-9_][a-zA-Z0-9_.-]*)*$"
+VaultFilePath = Annotated[str, Field(max_length=1024, pattern=r"^/[^\x00-\x1f]+\.ya?ml$")]
 ExistingPipelinePath = Annotated[str, Field(max_length=180, pattern=PIPELINE_FILE)]
 SONAR_KEY = r"^[a-zA-Z0-9][a-zA-Z0-9_.:-]*$"
 AWS_REGION = r"^[a-z]{2}-[a-z]+-[0-9]+$"
@@ -68,7 +72,8 @@ JENKINS_JOB_PATH = r"^[a-zA-Z0-9_-][a-zA-Z0-9_. -]*(?:/[a-zA-Z0-9_-][a-zA-Z0-9_.
 
 class ExistingAnsible(ExistingSource):
     playbook: str | None = Field(default=None, max_length=180, pattern=PLAYBOOK_PATH)
-    jenkins_job: str = Field(
+    jenkins_job: str | None = Field(
+        default=None,
         max_length=180,
         pattern=JENKINS_JOB_PATH,
     )
@@ -145,13 +150,24 @@ class OnboardingRequest(BaseModel):
     eks_node_scaling: EKSNodeScaling = Field(default_factory=EKSNodeScaling)
     dockerhub_repository: str = Field(max_length=120, pattern=r"^[a-z0-9]+(?:[._-][a-z0-9]+)*/[a-z0-9]+(?:[._-][a-z0-9]+)*$")
     dockerhub_username: str | None = Field(default=None, max_length=80, pattern=r"^[a-z0-9][a-z0-9_-]*$")
+    dedicated_preview_job: bool = False
     existing_pipeline_path: ExistingPipelinePath | None = None
+    generated_pipeline_path: ExistingPipelinePath | None = None
+    jenkins_agent_label: str = Field(default="build-agent", pattern=NAME, max_length=80)
+    existing_pipeline_services: list[Literal["sonar", "snyk", "artifactory"]] | None = None
+    jenkins_admin_username: str | None = Field(default=None, pattern=NAME, max_length=80)
+    jenkins_admin_password_variable: str = Field(default="vault_jenkins_admin_password", pattern=r"^[A-Za-z_][A-Za-z0-9_]*$", max_length=100)
+    jenkins_admin_api_variable: str = Field(default="vault_jenkins_api_token", pattern=r"^[A-Za-z_][A-Za-z0-9_]*$", max_length=100)
     github_connection: GitHubSelection | None = None
     sonar_project: str | None = Field(default=None, max_length=100, pattern=SONAR_KEY)
     sonar_organization: str | None = Field(default=None, max_length=80, pattern=NAME)
     snyk_organization: str | None = Field(default=None, max_length=80, pattern=NAME)
+    snyk_project: str | None = Field(default=None, max_length=100, pattern=NAME)
     duration: int = Field(default=4, ge=1, le=24)
     artifactory: Artifactory | None = None
+    release_policy: ReleasePolicy | None = None
+    jenkins_bindings: JenkinsBindings | None = None
+    vault_file: VaultFilePath | None = None
 
     @field_validator("ssh_public_key")
     @classmethod
@@ -188,22 +204,83 @@ class OnboardingRequest(BaseModel):
             validate_aws_zones(self.region, self.az_a, self.az_b)
             if len(f"{self.name}-{self.environment}") > 25:
                 raise ValueError("Use at most 25 characters for project and environment combined, including the separator.")
-        if self.existing_pipeline_path is None and not all((self.sonar_project, self.sonar_organization, self.snyk_organization)):
-            raise ValueError("Generating a Jenkins pipeline requires the SonarCloud project and organization and the Snyk organization.")
-        if self.existing_pipeline_path and self.artifactory is not None:
-            raise ValueError("Manage Maven artifact publishing in the existing Jenkins pipeline.")
+        if self.existing_pipeline_path and (self.artifactory or self.release_policy):
+            raise ValueError("Manage release checks and artifact publishing in the existing Jenkins pipeline.")
+        if self.dedicated_preview_job and self.existing_pipeline_path is None and self.release_policy is None:
+            raise ValueError("Select the release settings for the generated preview pipeline.")
+        if (self.dedicated_preview_job and self.existing_pipeline_path and self.existing_ansible is None
+                and self.existing_pipeline_services is None):
+            raise ValueError("Confirm the Jenkinsfile integration mappings before generating Ansible.")
+        if self.existing_pipeline_path and self.generated_pipeline_path:
+            raise ValueError("Select a path for the existing or generated Jenkinsfile.")
+        if self.existing_pipeline_services is not None and (
+            not self.existing_pipeline_path or self.existing_ansible is not None
+        ):
+            raise ValueError("Existing Jenkinsfile mappings apply when InfraPilot generates Ansible for that file.")
+        if self.jenkins_bindings is not None and self.binding_policy is None:
+            raise ValueError("Jenkins bindings require generated pipeline settings or an existing Jenkinsfile integration selection.")
+        if self.binding_policy is not None:
+            self.bindings.check_unique(self.binding_policy)
+        if self.existing_ansible is None and self.jenkins_admin_username is not None:
+            names = self.vault_variables
+            if len(names) != len(set(names)):
+                raise ValueError("Use distinct Vault variables for Jenkins administration and service credentials.")
+        if self.existing_pipeline_path is None:
+            policy = self.release_policy or ReleasePolicy()
+            if policy.sonar and not (self.sonar_project and self.sonar_organization):
+                raise ValueError("SonarCloud requires a project key and organization.")
+            if policy.snyk and not self.snyk_organization:
+                raise ValueError("Snyk requires an organization.")
+            if self.release_policy is not None:
+                if policy.artifactory != (self.artifactory is not None):
+                    raise ValueError("Artifactory policy and repository settings must agree.")
         if self.existing_ansible is None and self.dockerhub_username is None:
             raise ValueError("Generated Ansible requires the Docker Hub login username for Jenkins.")
-        if self.existing_ansible is not None and self.generated_jenkins_job is not None:
-            raise ValueError("Use the job configured in the selected Ansible repository.")
+        if self.existing_ansible is not None and not self.dedicated_preview_job:
+            if self.generated_jenkins_job is not None or self.existing_ansible.jenkins_job is None:
+                raise ValueError("Use the job configured in the selected Ansible repository.")
         return self
 
     @property
+    def binding_policy(self):
+        if self.existing_pipeline_services is not None:
+            return ReleasePolicy(**{name: name in self.existing_pipeline_services for name in ("sonar", "snyk", "artifactory")})
+        return self.release_policy
+
+    @property
+    def vault_variables(self):
+        names = [binding.vault_variable for binding in self.bindings.enabled(self.binding_policy).values()] if self.binding_policy else []
+        if self.existing_ansible is None and self.jenkins_admin_username is not None:
+            names.extend((self.jenkins_admin_password_variable, self.jenkins_admin_api_variable))
+        return names
+
+    @property
+    def bindings(self):
+        return self.jenkins_bindings or JenkinsBindings()
+
+    @property
     def jenkins_job(self):
+        if self.dedicated_preview_job:
+            return self.generated_jenkins_job or f"infrapilot-{self.name}-{self.environment}"
         if self.existing_ansible is not None:
             return self.existing_ansible.jenkins_job
         return self.generated_jenkins_job or self.name
 
+
+
+    @property
+    def preview_job(self):
+        if not self.dedicated_preview_job:
+            return None
+        return PreviewJob(
+            name=self.jenkins_job, repository=self.repository,
+            script_path=self.existing_pipeline_path or self.generated_pipeline_path or DEFAULT_PREVIEW_SCRIPT,
+            ansible_commit=self.existing_ansible.commit if self.existing_ansible is not None else None,
+        )
+
+    @property
+    def pipeline_bundle_path(self):
+        return f"app/{self.preview_job.script_path}" if self.preview_job else "app/Jenkinsfile"
 
 
 def validate_aws_zones(region, az_a, az_b):
@@ -435,7 +512,31 @@ def ansible_files(root, request):
     if request.existing_pipeline_path:
         defaults = defaults.replace('jenkins_pipeline_script_path: "Jenkinsfile"',
                                     f'jenkins_pipeline_script_path: "{request.existing_pipeline_path}"')
+    if request.jenkins_admin_username is not None:
+        defaults = defaults.replace("jenkins_admin_username: kingdayve", f'jenkins_admin_username: "{request.jenkins_admin_username}"')
+        defaults = defaults.replace("jenkins_admin_full_name: David Aku", f'jenkins_admin_full_name: "{request.jenkins_admin_username}"')
+        admin_variables = {
+            "vault_jenkins_admin_password": request.jenkins_admin_password_variable,
+            "vault_jenkins_api_token": request.jenkins_admin_api_variable,
+        }
+        defaults = re.sub(r"\b(?:vault_jenkins_admin_password|vault_jenkins_api_token)\b",
+                          lambda match: admin_variables[match[0]], defaults)
     files[path] = defaults.encode()
+    if request.jenkins_agent_label != "build-agent":
+        nodes = "roles/jenkins/templates/casc/40-nodes.yaml.j2"
+        source = files[nodes]
+        pattern = rb'(?m)(labelString: ")(build-agent[^"\r\n]*)"'
+
+        def add_agent_label(match):
+            labels = match[2].split()
+            label = request.jenkins_agent_label.encode()
+            if label not in labels:
+                labels.append(label)
+            return match[1] + b" ".join(labels) + b'"'
+
+        files[nodes], count = re.subn(pattern, add_agent_label, source, count=1)
+        if count != 1:
+            raise ValueError("The generated Ansible build agent label could not be set.")
     path = "roles/jenkins/templates/jobs/pipeline-job.xml.j2"
     files[path] = re.sub(
         rb"(?s)    <org.jenkinsci.plugins.workflow.job.properties.PipelineTriggersJobProperty>"
@@ -444,7 +545,9 @@ def ansible_files(root, request):
     )
     path = "playbooks/platform_ops.yml"
     files[path] = files[path].replace(b"    - role: artifactory\n      tags:\n        - artifactory\n", b"")
-    if request.artifactory is None and request.existing_pipeline_path is None:
+    if request.binding_policy is not None:
+        configure_generated_casc(files, request)
+    elif request.artifactory is None and request.existing_pipeline_path is None:
         path = "roles/jenkins/templates/casc/20-credentials.yaml.j2"
         files[path] = re.sub(
             rb'(?m)^          - string:\n +scope: GLOBAL\n +id: "artifactory-token"\n'
@@ -470,6 +573,45 @@ def platform_source(component, source):
     return {"mode": "existing", **source.model_dump(exclude_none=True)}, directory, instructions
 
 
+def render_jenkinsfile(request):
+    if request.existing_pipeline_path:
+        raise ValueError("Choose Generate an InfraPilot Jenkinsfile to preview the generated script.")
+    prefix = f"{request.name}-{request.environment}"
+    values = {
+        "IMAGE_REPOSITORY": request.dockerhub_repository, "PROJECT": request.name,
+        "SONAR_PROJECT": request.sonar_project, "SONAR_ORGANIZATION": request.sonar_organization,
+        "SNYK_ORGANIZATION": request.snyk_organization, "ARTIFACTORY_STAGE": "",
+        "ARTIFACTORY_CREDENTIAL": "artifactory-token",
+        "REPORT_STAGE": "",
+        "ARTIFACTORY_RESULT": "",
+        "BEFORE_IMAGE": "",
+        "MANAGED_OPTIONS": "",
+        "JENKINS_AGENT_LABEL": request.jenkins_agent_label,
+        "LOCAL_SCAN": "",
+    }
+    if request.artifactory:
+        values.update(ARTIFACTORY_URL=request.artifactory.repository_url, ARTIFACTORY_USER=request.artifactory.username)
+    if request.release_policy is not None:
+        values.update(managed_pipeline_values(request, values, render))
+    else:
+        values["VERIFY_APP"] = render("verify_legacy.groovy", values).rstrip()
+        values["PUBLISH_IMAGE"] = render("publish_image.groovy", {
+            "DOCKER_CREDENTIAL": "dockerhub-credentials",
+            "IMAGE_STAGE": "Publish Verified InfraPilot Image",
+            "IMAGE_TO_PUSH": '"infrapilot-app:$BUILD_NUMBER"',
+            "IMAGE_SCAN": render("scan_legacy.groovy", {"APP_REPOSITORY": request.repository}).rstrip(),
+            "ARCHIVE": "                archiveArtifacts artifacts: 'infrapilot-build-report.json', onlyIfSuccessful: true",
+        }).rstrip()
+        if request.artifactory:
+            values["MAVEN_DEPLOY"] = render("deploy_legacy.groovy", values).rstrip()
+            values["ARTIFACTORY_STAGE"] = render("artifactory.groovy", values).rstrip()
+    pipeline_header = (
+        f"// Generated by InfraPilot for {request.repository} ({prefix}).\n"
+        "// Jenkins builds and reports the image digest. InfraPilot owns preview deployment.\n"
+    )
+    return pipeline_header + render("pipeline.groovy", values)
+
+
 def bundle(request):
     configured = os.environ.get("INFRAPILOT_ONBOARDING_TEMPLATES")
     if not configured and (request.existing_terraform is None or request.existing_ansible is None):
@@ -480,6 +622,7 @@ def bundle(request):
     ansible, ansible_dir, ansible_checkout = platform_source("ansible", request.existing_ansible)
     files = {}
     playbook_path = (request.existing_ansible.playbook if request.existing_ansible else None) or BOOTSTRAP_PLAYBOOK
+    vault_arg = " --project-config ./project.json" if request.vault_file or request.jenkins_admin_username or request.dedicated_preview_job else ""
     playbook_arg = f' --ansible-playbook "{playbook_path}"' if playbook_path != BOOTSTRAP_PLAYBOOK else ""
     used_templates = {}
     if request.existing_terraform is None:
@@ -492,21 +635,8 @@ def bundle(request):
     if request.existing_pipeline_path:
         pipeline_instructions = f"Configure the Jenkins job to use the existing `{request.existing_pipeline_path}` on main."
     else:
-        values = {
-            "IMAGE_REPOSITORY": request.dockerhub_repository, "PROJECT": request.name,
-            "SONAR_PROJECT": request.sonar_project, "SONAR_ORGANIZATION": request.sonar_organization,
-            "SNYK_ORGANIZATION": request.snyk_organization, "ARTIFACTORY_STAGE": "",
-        }
-        values["PUBLISH_IMAGE"] = render("publish_image.groovy", {"APP_REPOSITORY": request.repository}).rstrip()
-        if request.artifactory:
-            values.update(ARTIFACTORY_URL=request.artifactory.repository_url, ARTIFACTORY_USER=request.artifactory.username)
-            values["ARTIFACTORY_STAGE"] = render("artifactory.groovy", values).rstrip()
-        pipeline_header = (
-            f"// Generated by InfraPilot for {request.repository} ({prefix}).\n"
-            "// Jenkins builds and reports the image digest. InfraPilot owns preview deployment.\n"
-        )
-        files["app/Jenkinsfile"] = (pipeline_header + render("pipeline.groovy", values)).encode()
-        pipeline_instructions = "Place app/Jenkinsfile\nin the app repository through a reviewed change."
+        files[request.pipeline_bundle_path] = render_jenkinsfile(request).encode()
+        pipeline_instructions = f"Place {request.pipeline_bundle_path}\nin the app repository through a reviewed change."
     files["project.json"] = encoded_json({
         "schema_version": 1, "preset": "spring-boot-jenkins-eks", "template_commits": used_templates,
         "platform_sources": {"terraform": terraform, "ansible": ansible},
@@ -519,14 +649,46 @@ def bundle(request):
         "app": {"port": 8080, "health_path": "/actuator/health", "preview_duration": request.duration},
         "jenkins": {
             "job": request.jenkins_job, "image_repository": f"docker.io/{request.dockerhub_repository}",
+            **({"pipeline_path": request.preview_job.script_path} if request.preview_job else {}),
             **({"pipeline_mode": "existing", "pipeline_path": request.existing_pipeline_path}
                if request.existing_pipeline_path else {}),
         },
         "artifactory": request.artifactory.model_dump() if request.artifactory else None,
+        **({"preview_job": request.preview_job.model_dump(exclude_none=True)} if request.preview_job else {}),
+        **({"vault_file": request.vault_file} if request.vault_file else {}),
+        **({"jenkins_vault_variables": request.vault_variables} if request.jenkins_admin_username else {}),
+        **({
+            "jenkins_bindings": {name: binding.model_dump()
+                                 for name, binding in request.bindings.enabled(request.binding_policy).items()},
+        } if request.binding_policy is not None else {}),
+        **({"release_policy": request.release_policy.model_dump()} if request.release_policy is not None else {}),
         **({"github_connection": request.github_connection.model_dump()} if request.github_connection else {}),
     })
     instructions = terraform_checkout + ansible_checkout
     checkout_steps = f"Check out the selected repositories from the extracted bundle directory.\n\n{instructions}\n" if instructions else ""
+    release_instructions = ""
+    artifact_instructions = (
+        "Artifactory publishes Maven artifacts when enabled. Provide the Jenkins artifactory-token\n"
+        "secret text credential with access to the selected HTTPS Maven repository.\n"
+    )
+    if request.release_policy is not None:
+        artifact_instructions = ""
+        active = request.bindings.enabled(request.release_policy)
+        mappings = "\n".join(
+            f"- {name}: Jenkins credential `{binding.credential_id}`, Vault variable `{binding.vault_variable}`."
+            for name, binding in active.items()
+        )
+        release_instructions = f"""
+## Jenkins release policy
+
+Supply this reviewed project.json to the EKS worker with `--project-config`.
+The generated Jenkinsfile archives schema 2 evidence for the selected checks.
+Store the following values in the encrypted Ansible Vault. Put the password
+file on the bootstrap runner and set `INFRAPILOT_BOOTSTRAP_VAULT_PASSWORD_FILE`
+to its absolute path.
+
+{mappings}
+"""
     files["README.md"] = f"""# {request.name} onboarding bundle
 
 Generated by InfraPilot for `{request.repository}` in the `{request.environment}` environment.
@@ -551,7 +713,7 @@ Configure the bootstrap Jenkins HTTPS endpoint and credentials, and set
 `INFRAPILOT_JENKINS_JOB` to `{request.jenkins_job}`. From Linux or WSL, create a
 reviewable plan using the selected directories:
 
-    infrapilot bootstrap-plan --terraform-repo "{terraform_dir}" --ansible-repo "{ansible_dir}" --run-dir ./bootstrap-run --enable-eks{playbook_arg}
+    infrapilot bootstrap-plan --terraform-repo "{terraform_dir}" --ansible-repo "{ansible_dir}" --run-dir ./bootstrap-run --enable-eks{playbook_arg}{vault_arg}
 
 Generated Terraform uses the selected region and two zones. Its state bucket
 must already exist in that account and region. It references the selected
@@ -573,9 +735,9 @@ After the worker starts, submit the approved app commit using:
 
     infrapilot submit {request.repository} FULL_APP_COMMIT_SHA --profile jenkins-eks --expires-in-hours {request.duration}
 
-Artifactory publishes Maven artifacts when enabled. Provide the Jenkins artifactory-token
-secret text credential with access to the selected HTTPS Maven repository.
-""".encode()
+{artifact_instructions}""".encode()
+    if release_instructions:
+        files["README.md"] += release_instructions.encode()
     output = io.BytesIO()
     with ZipFile(output, "w", compression=ZIP_DEFLATED) as archive:
         for path, data in sorted(files.items()):

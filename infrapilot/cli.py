@@ -90,6 +90,7 @@ def main():
         preview_worker.add_argument("--once", action="store_true")
         if name == "worker-jenkins-eks":
             preview_worker.add_argument("--bootstrap-run-dir", type=Path, required=True)
+            preview_worker.add_argument("--project-config", type=Path, help="Operator-approved project.json for a generated release policy.")
         if name == "worker-github-actions-kind":
             preview_worker.add_argument("--image-pull-secret")
     github_report = commands.add_parser("make-github-actions-report")
@@ -123,6 +124,7 @@ def main():
     configure.add_argument("--execute", action="store_true")
     configure.add_argument("--ssh-key-file", type=Path)
     configure.add_argument("--vault-password-file", type=Path)
+    configure.add_argument("--project-config", type=Path, help="Downloaded project.json with the external Vault path.")
     commands.add_parser("bootstrap-check-jenkins", help="Check the configured Jenkins job without starting a build.")
     vault_check = commands.add_parser("bootstrap-check-vault", help="Test access to the bootstrap Ansible Vault.")
     vault_check.add_argument("--ansible-repo", type=Path, required=True)
@@ -135,6 +137,7 @@ def main():
     plan.add_argument("--workspace", default="default")
     plan.add_argument("--backend-config", type=Path)
     plan.add_argument("--enable-eks", action="store_true")
+    plan.add_argument("--project-config", type=Path, help="Downloaded project.json with the external Vault path.")
     apply = commands.add_parser("bootstrap-apply", help="Apply an approved plan and configure the DP platform.")
     apply.add_argument("--run-dir", type=Path, required=True)
     apply.add_argument("--approve-sha256", required=True)
@@ -143,10 +146,10 @@ def main():
     args = parser.parse_args()
 
     if args.command == "bootstrap-check-vault":
-        from infrapilot.bootstrap_vault import verify_bootstrap_vault
+        from infrapilot.bootstrap_vault import runner_password_file, verify_bootstrap_vault
 
         try:
-            verify_bootstrap_vault(args.ansible_repo, args.vault_password_file)
+            verify_bootstrap_vault(args.ansible_repo, args.vault_password_file or runner_password_file())
         except (OSError, ValueError) as error:
             parser.exit(2, f"Vault check failed: {error}\n")
         print("Vault unlocked.")
@@ -160,6 +163,7 @@ def main():
                 state = create_plan(
                     args.terraform_repo, args.ansible_repo, args.run_dir, workspace=args.workspace,
                     backend_config=args.backend_config, enable_eks=args.enable_eks, playbook=args.ansible_playbook,
+                    **({"project_config": args.project_config} if args.project_config else {}),
                 )
             else:
                 state = apply_plan(
@@ -198,6 +202,7 @@ def main():
                     args.terraform_output, args.ansible_repo,
                     execute=args.execute, require_eks=args.require_eks, inventory=args.inventory, playbook=args.ansible_playbook,
                     ssh_key_file=args.ssh_key_file, vault_password_file=args.vault_password_file,
+                    **({"project_config": args.project_config} if args.project_config else {}),
                 )
         except subprocess.CalledProcessError as error:
             parser.exit(2, f"Ansible stopped with exit code {error.returncode}. See the playbook output.\n")
@@ -231,6 +236,7 @@ def main():
 
                 eks = eks_configuration(
                     args.bootstrap_run_dir, args.context, args.namespace, args.image_repository,
+                    **({"project_config": args.project_config} if args.project_config else {}),
                 )
             else:
                 validate_configuration(args.context, args.namespace)
@@ -356,14 +362,14 @@ def main():
         return
 
     if args.command == "record-build":
-        from infrapilot.evidence import BuildReport, record_evidence
+        from infrapilot.evidence import parse_jenkins_report, record_evidence
 
         try:
             with args.report_file.open("rb") as source:
                 data = source.read(65_537)
             if len(data) > 65_536:
                 raise ValueError("Build report exceeds 64 KiB.")
-            report = BuildReport.model_validate_json(data)
+            report = parse_jenkins_report(data)
             recorded = record_evidence(args.run_id, report)
         except (ValueError, OSError) as error:
             parser.exit(2, f"Could not record build evidence: {error}\n")

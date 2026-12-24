@@ -9,20 +9,20 @@ from urllib.parse import urlsplit
 from psycopg.types.json import Jsonb
 
 from infrapilot.db import connect
-from infrapilot.evidence import BuildReport, evaluate
+from infrapilot.evidence import evaluate, parse_jenkins_report
 from infrapilot.preflight import validate_target
 from infrapilot.preview import command, lock_run, namespace_uid, record_result
 
 CHART = Path(__file__).parent / "eks_chart"
 
 
-def accepted_build(evidence, image_repository, kind_ci=False, *, provider="jenkins"):
+def accepted_build(evidence, image_repository, kind_ci=False, *, provider="jenkins", approved_policy=None):
     if not evidence or evidence.get("provenance", {}).get("source") != f"{provider}-api":
         raise ValueError(f"Deployment requires verified {provider} evidence.")
-    report = BuildReport.model_validate(evidence["report"])
+    report = parse_jenkins_report(evidence["report"])
     if report.policy != (f"local-{provider}" if kind_ci else None):
         raise ValueError("Build report policy does not match this deployment target.")
-    if report.provider != provider or not evaluate(report)["eligible"]:
+    if report.provider != provider or not evaluate(report, approved_policy)["eligible"]:
         raise ValueError("Deployment requires passing build evidence from the selected provider.")
     if report.image.split("@", 1)[0] != image_repository:
         raise ValueError("The build image is outside the approved image repository.")
@@ -49,7 +49,7 @@ def deploy_eks(
         lock_run(conn, run_id)
         row = conn.execute(
             """
-            SELECT runs.request->>'profile' AS profile, ci_evidence.evidence,
+            SELECT runs.request->>'profile' AS profile, runs.plan, ci_evidence.evidence,
                    jenkins_submissions.job_url, jenkins_submissions.queue_state,
                    jenkins_submissions.build_number
             FROM runs LEFT JOIN ci_evidence ON ci_evidence.run_id = runs.id
@@ -59,7 +59,10 @@ def deploy_eks(
         ).fetchone()
         report = accepted_build(
             row["evidence"] if row else None, image_repository, kind_ci, provider=provider,
+            approved_policy=(row.get("plan") or {}).get("release_policy") if row and not kind_ci else None,
         )
+        if report.schema_version == 2 and report.run_id != str(run_id):
+            raise ValueError("The build report belongs to another preview run.")
         if row["profile"] == "jenkins-eks":
             provenance = row["evidence"]["provenance"]
             if (

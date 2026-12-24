@@ -4,10 +4,10 @@
   <meta charset="utf-8">
   <meta name="viewport" content="width=device-width, initial-scale=1">
   <title>Set up a project · InfraPilot</title>
-  <link rel="stylesheet" href="/dashboard/assets/dashboard.css?v=source-cards-1">
-  <script defer src="/dashboard/assets/onboarding.js?v=source-cards-1"></script>
-  <script defer src="/dashboard/assets/source-picker.js?v=resolved-jenkins-job-1"></script>
-  <script defer src="/dashboard/assets/bootstrap-secrets.js?v=source-picker-1"></script>
+  <link rel="stylesheet" href="/dashboard/assets/dashboard.css?v=jenkins-compatibility-1">
+  <script defer src="/dashboard/assets/onboarding.js?v=preview-job-1"></script>
+  <script defer src="/dashboard/assets/source-picker.js?v=preview-job-1"></script>
+  <script defer src="/dashboard/assets/bootstrap-secrets.js?v=preview-job-1"></script>
 </head>
 <body class="app-shell onboarding-shell">
   <aside class="app-sidebar" aria-label="Main navigation">
@@ -88,89 +88,97 @@
 
           <section class="wizard-step" data-setup-panel hidden aria-labelledby="platform-heading">
             <div class="step-heading">
-              <h2 id="platform-heading" tabindex="-1">Platform sources</h2>
-              <p>Generate platform files or reuse existing Terraform and Ansible sources.</p>
+              <h2 id="platform-heading" tabindex="-1">Platform</h2>
+              <p>Choose the infrastructure and configuration InfraPilot will use.</p>
             </div>
 
-            <h3 id="terraform-source-heading">Terraform source</h3>
-            <div class="source-mode-grid" role="group" aria-labelledby="terraform-source-heading">
-              <label class="source-mode"><input type="radio" name="terraform_mode" value="generate" checked><span><strong>Generate Terraform</strong><small>Generate Terraform for a Spring Boot preview platform.</small></span></label>
-              <label class="source-mode"><input type="radio" name="terraform_mode" value="existing"><span><strong>Use existing Terraform</strong><small>Reference a reviewed Terraform repository and commit.</small></span></label>
-            </div>
+            <section class="setup-section" aria-labelledby="terraform-source-heading">
+              <header class="setup-section-heading">
+                <h3 id="terraform-source-heading">Terraform</h3>
+                <p>Choose how to provision the AWS infrastructure.</p>
+              </header>
+              <div class="source-mode-grid" role="group" aria-labelledby="terraform-source-heading">
+                <label class="source-mode"><input type="radio" name="terraform_mode" value="generate" checked><span><strong>Generate Terraform</strong><small>Create infrastructure files during setup.</small></span></label>
+                <label class="source-mode"><input type="radio" name="terraform_mode" value="existing"><span><strong>Use existing Terraform</strong><small>Select a repository, commit and root.</small></span></label>
+              </div>
 
-            <fieldset id="existing-terraform-fields" class="subpanel" hidden disabled>
-              <legend>Existing Terraform repository</legend>
-              <div class="wizard-fields wizard-fields-three">
-                <div><label for="terraform_repository">Repository (owner/name)</label><input id="terraform_repository" list="terraform-repositories" name="terraform_repository" placeholder="company/platform-infra" required maxlength="181" autocomplete="off"></div>
-                <div><label for="terraform_commit">Pinned commit SHA</label><input id="terraform_commit" name="terraform_commit" required minlength="40" maxlength="40" spellcheck="false" autocomplete="off"></div>
-                <div><label for="terraform_directory">Root directory</label><input id="terraform_directory" list="terraform-roots" name="terraform_directory" value="." required maxlength="180"></div>
-              </div>
-              <p class="field-help">The selected root must expose the InfraPilot bootstrap output contract.</p>
-              <div class="picker" data-source-picker="terraform">
-                <datalist id="terraform-repositories"></datalist>
-                <datalist id="terraform-roots"></datalist>
-                <div class="inline-actions">
-                  <button class="button subtle" type="button" data-picker-action="repositories">Load repositories</button>
-                  <button class="button subtle" type="button" data-picker-action="branches">Load branches</button>
-                  <button class="button subtle" type="button" data-picker-action="paths">Load roots</button>
+              <fieldset id="existing-terraform-fields" class="subpanel" hidden disabled>
+                <legend>Existing Terraform repository</legend>
+                <div class="wizard-fields wizard-fields-three">
+                  <div><label for="terraform_repository">Repository (owner/name)</label><input id="terraform_repository" list="terraform-repositories" name="terraform_repository" placeholder="company/platform-infra" required maxlength="181" autocomplete="off"></div>
+                  <div><label for="terraform_commit">Pinned commit SHA</label><input id="terraform_commit" name="terraform_commit" required minlength="40" maxlength="40" spellcheck="false" autocomplete="off"></div>
+                  <div><label for="terraform_directory">Root directory</label><input id="terraform_directory" list="terraform-roots" name="terraform_directory" value="." required maxlength="180"></div>
                 </div>
-                <div class="wizard-fields wizard-fields-two">
-                  <div hidden><label for="terraform-branch">Branch</label><select id="terraform-branch" data-picker-branch></select></div>
-
-                </div>
-                <p class="field-help" role="status" data-picker-status>Load repositories to see likely matches first. You can also enter a repository, commit, and path manually.</p>
-              </div>
-            </fieldset>
-
-            <fieldset id="generated-terraform-fields" class="subpanel">
-              <legend>Generated platform settings</legend>
-              <div class="connection-card">
-                <span class="connection-icon" data-icon="cloud" aria-hidden="true"></span>
-                <div>
-                  <label for="aws_profile">AWS connection</label>
-                  <select id="aws_profile" name="aws_profile"><option value="">Host AWS credentials</option></select>
-                  <p id="aws-connection-summary" role="status">Using the AWS CLI on this host.</p>
-                </div>
-              </div>
-              <div class="wizard-fields wizard-fields-three">
-                <div><label for="region">AWS region</label><select id="region" name="region" required><option value="us-east-2">us-east-2</option></select></div>
-                <div><label for="az_a">First Availability Zone</label><select id="az_a" name="az_a" required><option value="us-east-2a">us-east-2a</option></select></div>
-                <div><label for="az_b">Second Availability Zone</label><select id="az_b" name="az_b" required><option value="us-east-2b">us-east-2b</option></select></div>
-              </div>
-              <div class="inline-actions">
-                <button class="button subtle" type="button" id="refresh-aws-choices">Refresh AWS choices</button>
-                <p id="aws-options-status" role="status"></p>
-              </div>
-              <div class="wizard-fields wizard-fields-two">
-                <div>
-                  <div id="state-bucket-picker" hidden>
-                    <label for="state-bucket-choice">S3 state bucket</label>
-                    <select id="state-bucket-choice"></select>
+                <p class="field-help">The selected root must expose the InfraPilot bootstrap output contract.</p>
+                <div class="picker" data-source-picker="terraform">
+                  <datalist id="terraform-repositories"></datalist>
+                  <datalist id="terraform-roots"></datalist>
+                  <div class="inline-actions">
+                    <button class="button subtle" type="button" data-picker-action="repositories">Load repositories</button>
+                    <button class="button subtle" type="button" data-picker-action="branches">Load branches</button>
+                    <button class="button subtle" type="button" data-picker-action="paths">Load roots</button>
                   </div>
-                  <div id="manual-state-bucket">
-                    <label for="state_bucket">Existing S3 state bucket name</label>
-                    <input id="state_bucket" name="state_bucket" required minlength="3" maxlength="63" pattern="[a-z0-9][a-z0-9.\-]{1,61}[a-z0-9]" placeholder="company-terraform-state" autocomplete="off">
+                  <div class="wizard-fields wizard-fields-two">
+                    <div hidden><label for="terraform-branch">Branch</label><select id="terraform-branch" data-picker-branch></select></div>
+
+                  </div>
+                  <p class="field-help" role="status" data-picker-status>Load repositories to see likely matches first. You can also enter a repository, commit, and path manually.</p>
+                </div>
+              </fieldset>
+
+              <fieldset id="generated-terraform-fields" class="subpanel">
+                <legend class="setup-visually-hidden">Generated Terraform settings</legend>
+                <div class="setup-setting-group">
+                  <h4>AWS account and location</h4>
+                  <div class="connection-card">
+                    <span class="connection-icon" data-icon="cloud" aria-hidden="true"></span>
+                    <div>
+                      <label for="aws_profile">AWS connection</label>
+                      <select id="aws_profile" name="aws_profile"><option value="">Host AWS credentials</option></select>
+                      <p id="aws-connection-summary" role="status">Using the AWS CLI on this host.</p>
+                    </div>
+                  </div>
+                  <div class="wizard-fields wizard-fields-three">
+                    <div><label for="region">AWS region</label><select id="region" name="region" required><option value="us-east-2">us-east-2</option></select></div>
+                    <div><label for="az_a">Availability Zone 1</label><select id="az_a" name="az_a" required><option value="us-east-2a">us-east-2a</option></select></div>
+                    <div><label for="az_b">Availability Zone 2</label><select id="az_b" name="az_b" required><option value="us-east-2b">us-east-2b</option></select></div>
                   </div>
                   <div class="inline-actions">
-                    <button class="button subtle" id="refresh-state-buckets" type="button">Load S3 buckets</button>
-                    <button class="button subtle" id="check-state-bucket" type="button">Verify bucket</button>
+                    <button class="button subtle" type="button" id="refresh-aws-choices">Refresh AWS choices</button>
+                    <p id="aws-options-status" role="status"></p>
                   </div>
-                  <p id="state-bucket-status" class="field-help" role="status">Choose a bucket in the selected region or enter its name.</p>
                 </div>
-                <div><label for="admin_cidr">Allowed bootstrap source IPv4 CIDR</label><input id="admin_cidr" name="admin_cidr" required placeholder="203.0.113.42/32" autocomplete="off"></div>
-              </div>
-
-              <details class="advanced-settings" id="compute-settings">
-                <summary><span><strong>Advanced platform settings</strong><small>AMI, instance sizes, EKS node counts and SSH key pair</small></span><span class="ui-chevron" aria-hidden="true"></span></summary>
-                <div class="advanced-body">
+                <div class="setup-setting-group">
+                  <h4>Terraform state</h4>
+                  <div>
+                    <div id="state-bucket-picker" hidden>
+                      <label for="state-bucket-choice">S3 state bucket</label>
+                      <select id="state-bucket-choice"></select>
+                    </div>
+                    <div id="manual-state-bucket">
+                      <label for="state_bucket">Existing S3 state bucket name</label>
+                      <input id="state_bucket" name="state_bucket" required minlength="3" maxlength="63" pattern="[a-z0-9][a-z0-9.\-]{1,61}[a-z0-9]" placeholder="company-terraform-state" autocomplete="off">
+                    </div>
+                    <div class="inline-actions">
+                      <button class="button subtle" id="refresh-state-buckets" type="button">Load S3 buckets</button>
+                      <button class="button subtle" id="check-state-bucket" type="button">Verify bucket</button>
+                    </div>
+                    <p id="state-bucket-status" class="field-help" role="status">Choose a bucket in the selected region or enter its name.</p>
+                  </div>
+                </div>
+                <div class="setup-setting-group">
+                  <h4>Bootstrap SSH access</h4>
+                  <div class="wizard-fields wizard-fields-one">
+                    <div><label for="admin_cidr">Allowed bootstrap source IPv4 CIDR</label><input id="admin_cidr" name="admin_cidr" required placeholder="203.0.113.42/32" autocomplete="off"></div>
+                  </div>
                   <div class="wizard-fields wizard-fields-two">
                     <div>
                       <label for="key_source">SSH key pair</label>
                       <select id="key_source" name="key_source">
-                        <option value="existing">Select a key pair from AWS</option>
-                        <option value="manual">Type an existing EC2 key pair name</option>
-                        <option value="file">Choose a public key file (.pub)</option>
-                        <option value="paste">Paste an SSH public key</option>
+                        <option value="existing">Select from AWS</option>
+                        <option value="manual">Enter a registered name</option>
+                        <option value="file">Choose a .pub file</option>
+                        <option value="paste">Paste a public key</option>
                       </select>
                     </div>
                     <div data-key-source="existing"><label for="key_pair">EC2 key pair name</label><select id="key_pair" name="key_pair" required><option value="">Select an EC2 key pair</option></select></div>
@@ -180,135 +188,360 @@
                   </div>
                   <p id="registered-key-help" class="field-help">Use the key pair registered in the selected AWS account and region.</p>
                   <p id="public-key-help" class="field-help" hidden>Use the public key only. Terraform imports it into EC2 during apply.</p>
-                  <div class="wizard-fields wizard-fields-two">
-                    <div>
-                      <label for="ami_mode">EC2 Amazon Machine Image (AMI)</label>
-                      <select id="ami_mode" name="ami_mode" required>
-                        <option value="">Select an AMI for this region</option>
-                        <option value="automatic" selected>Automatic Amazon Linux 2023 (x86-64)</option>
-                        <optgroup id="regional-ami-options" label="Amazon Linux 2023 regional releases"></optgroup>
-                        <option value="custom">Use a custom AMI ID</option>
-                      </select>
-                      <p id="ami-options-status" role="status"></p>
-                      <div hidden><label for="ami_id">Custom AMI ID</label><input id="ami_id" name="ami_id" placeholder="ami-…" maxlength="21" disabled></div>
+                </div>
+                <details class="advanced-settings" id="compute-settings">
+                  <summary>
+                    <span><strong>Compute and EKS settings</strong><small>AMI, instance sizes and node counts</small></span>
+                    <span class="ui-chevron" aria-hidden="true"></span>
+                  </summary>
+                  <div class="advanced-body">
+                    <div class="wizard-fields wizard-fields-two">
+                      <div>
+                        <label for="ami_mode">EC2 Amazon Machine Image (AMI)</label>
+                        <select id="ami_mode" name="ami_mode" required>
+                          <option value="">Select an AMI for this region</option>
+                          <option value="automatic" selected>Automatic Amazon Linux 2023 (x86-64)</option>
+                          <optgroup id="regional-ami-options" label="Amazon Linux 2023 regional releases"></optgroup>
+                          <option value="custom">Use a custom AMI ID</option>
+                        </select>
+                        <p id="ami-options-status" role="status"></p>
+                        <div hidden><label for="ami_id">Custom AMI ID</label><input id="ami_id" name="ami_id" placeholder="ami-…" maxlength="21" disabled></div>
+                      </div>
+                      <div><label for="host_type">Jenkins controller</label><select id="host_type" name="host_type" data-compute-placement="first_zone" required><option value="t3.medium">t3.medium</option></select><div hidden><label for="host_type_manual">Custom controller type</label><input id="host_type_manual" name="host_type_manual" maxlength="40" disabled></div></div>
+                      <div><label for="build_agent_type">Jenkins build agent</label><select id="build_agent_type" name="build_agent_type" data-compute-placement="first_zone" required><option value="t3.medium">t3.medium</option></select><div hidden><label for="build_agent_type_manual">Custom agent type</label><input id="build_agent_type_manual" name="build_agent_type_manual" maxlength="40" disabled></div></div>
+                      <div><label for="ops_type">Platform Ops</label><select id="ops_type" name="ops_type" data-compute-placement="second_zone" required><option value="t3.large">t3.large</option></select><div hidden><label for="ops_type_manual">Custom Platform Ops type</label><input id="ops_type_manual" name="ops_type_manual" maxlength="40" disabled></div></div>
+                      <div><label for="eks_node_type">EKS node instance type</label><select id="eks_node_type" name="eks_node_type" data-compute-placement="both_zones" required><option value="t3.medium">t3.medium</option></select><div hidden><label for="eks_node_type_manual">Custom EKS node type</label><input id="eks_node_type_manual" name="eks_node_type_manual" maxlength="40" disabled></div></div>
                     </div>
-                    <div><label for="host_type">Jenkins controller</label><select id="host_type" name="host_type" data-compute-placement="first_zone" required><option value="t3.medium">t3.medium</option></select><div hidden><label for="host_type_manual">Custom controller type</label><input id="host_type_manual" name="host_type_manual" maxlength="40" disabled></div></div>
-                    <div><label for="build_agent_type">Jenkins build agent</label><select id="build_agent_type" name="build_agent_type" data-compute-placement="first_zone" required><option value="t3.medium">t3.medium</option></select><div hidden><label for="build_agent_type_manual">Custom agent type</label><input id="build_agent_type_manual" name="build_agent_type_manual" maxlength="40" disabled></div></div>
-                    <div><label for="ops_type">Platform Ops</label><select id="ops_type" name="ops_type" data-compute-placement="second_zone" required><option value="t3.large">t3.large</option></select><div hidden><label for="ops_type_manual">Custom Platform Ops type</label><input id="ops_type_manual" name="ops_type_manual" maxlength="40" disabled></div></div>
-                    <div><label for="eks_node_type">EKS node instance type</label><select id="eks_node_type" name="eks_node_type" data-compute-placement="both_zones" required><option value="t3.medium">t3.medium</option></select><div hidden><label for="eks_node_type_manual">Custom EKS node type</label><input id="eks_node_type_manual" name="eks_node_type_manual" maxlength="40" disabled></div></div>
+                    <button class="button subtle" type="button" id="load-compute-options">Refresh AWS compute choices</button>
+                    <p id="compute-options-status" role="status"></p>
+                    <h3>EKS managed node group</h3>
+                    <div class="wizard-fields wizard-fields-three">
+                      <div><label for="eks_node_minimum">Minimum nodes</label><input id="eks_node_minimum" name="eks_node_minimum" type="number" value="1" min="0" step="1" required></div>
+                      <div><label for="eks_node_desired">Desired nodes</label><input id="eks_node_desired" name="eks_node_desired" type="number" value="2" min="1" step="1" required></div>
+                      <div><label for="eks_node_maximum">Maximum nodes</label><input id="eks_node_maximum" name="eks_node_maximum" type="number" value="2" min="1" step="1" required></div>
+                    </div>
+                    <p class="field-help">Choose at least one desired node for previews. Minimum and maximum set the size bounds. Workload-based scaling requires an autoscaler.</p>
                   </div>
-                  <button class="button subtle" type="button" id="load-compute-options">Refresh AWS compute choices</button>
-                  <p id="compute-options-status" role="status"></p>
-                  <h3>EKS managed node group</h3>
-                  <div class="wizard-fields wizard-fields-three">
-                    <div><label for="eks_node_minimum">Minimum nodes</label><input id="eks_node_minimum" name="eks_node_minimum" type="number" value="1" min="0" step="1" required></div>
-                    <div><label for="eks_node_desired">Desired nodes</label><input id="eks_node_desired" name="eks_node_desired" type="number" value="2" min="1" step="1" required></div>
-                    <div><label for="eks_node_maximum">Maximum nodes</label><input id="eks_node_maximum" name="eks_node_maximum" type="number" value="2" min="1" step="1" required></div>
+                </details>
+              </fieldset>
+
+            </section>
+            <section class="setup-section" aria-labelledby="ansible-source-heading">
+              <header class="setup-section-heading">
+                <h3 id="ansible-source-heading">Ansible</h3>
+                <p>Choose how to configure Jenkins and Platform Ops.</p>
+              </header>
+              <div class="source-mode-grid" role="group" aria-labelledby="ansible-source-heading">
+                <label class="source-mode">
+                  <input type="radio" name="ansible_mode" value="generate" checked>
+                  <span><strong>Generate Ansible</strong><small>Create the bootstrap configuration.</small></span>
+                </label>
+                <label class="source-mode">
+                  <input type="radio" name="ansible_mode" value="existing">
+                  <span><strong>Use existing Ansible</strong><small>Select a repository, commit and playbook.</small></span>
+                </label>
+              </div>
+
+              <fieldset id="existing-ansible-fields" class="subpanel source-mode-ansible" hidden disabled>
+                <legend>Existing Ansible repository</legend>
+                <div class="wizard-fields wizard-fields-three">
+                  <div><label for="ansible_repository">Repository (owner/name)</label><input id="ansible_repository" list="ansible-repositories" name="ansible_repository" placeholder="company/platform-config" required maxlength="181" autocomplete="off"></div>
+                  <div><label for="ansible_commit">Pinned commit SHA</label><input id="ansible_commit" name="ansible_commit" required minlength="40" maxlength="40" spellcheck="false" autocomplete="off"></div>
+                  <div><label for="ansible_directory">Root directory</label><input id="ansible_directory" list="ansible-roots" name="ansible_directory" value="." required maxlength="180"></div>
+                </div>
+                <p class="field-help">The playbook must accept the inventory variables InfraPilot gets from Terraform.</p>
+                <div class="picker" data-source-picker="ansible">
+                  <datalist id="ansible-repositories"></datalist>
+                  <datalist id="ansible-roots"></datalist>
+                  <div class="inline-actions">
+                    <button class="button subtle" type="button" data-picker-action="repositories">Load repositories</button>
+                    <button class="button subtle" type="button" data-picker-action="branches">Load branches</button>
+                    <button class="button subtle" type="button" data-picker-action="paths">Load roots and playbooks</button>
                   </div>
-                  <p class="field-help">Choose at least one desired node for previews. Minimum and maximum set the size bounds. Workload-based scaling requires an autoscaler.</p>
+                  <div class="wizard-fields wizard-fields-two">
+                    <div hidden><label for="ansible-branch">Branch</label><select id="ansible-branch" data-picker-branch></select></div>
+                    <div><label for="ansible_playbook">Bootstrap playbook</label><input id="ansible_playbook" name="ansible_playbook" value="playbooks/site.yml" list="ansible-playbooks" maxlength="180" required><datalist id="ansible-playbooks"></datalist></div>
+                  </div>
+                  <p class="field-help" role="status" data-picker-status>Load repositories to see likely matches first. You can also enter a repository, commit, and path manually.</p>
+                </div>
+              </fieldset>
+            </section>
+            <section class="platform-vault" aria-labelledby="platform-vault-heading">
+              <div class="vault-card-header">
+                <div>
+                  <h3 id="platform-vault-heading">Ansible Vault access</h3>
+                  <p class="vault-source" id="vault-source-summary">Using the Vault in the Ansible checkout</p>
+                </div>
+                <button class="button secondary" type="button" data-open-secrets>Test Vault access</button>
+              </div>
+              <div class="vault-file-field">
+                <label for="vault_file">External encrypted Vault file <span class="vault-optional">(optional)</span></label>
+                <input id="vault_file" name="vault_file" placeholder="/home/operator/secrets/jenkins-vault.yml"
+                maxlength="1024" autocomplete="off" aria-describedby="vault-path-help">
+                <p class="field-help" id="vault-path-help">Enter an absolute Linux or WSL path to use a different encrypted file.</p>
+              </div>
+              <div class="vault-feedback" data-vault-feedback hidden>
+                <span class="vault-feedback-icon" aria-hidden="true"></span>
+                <div><strong data-vault-title></strong><p data-vault-detail></p></div>
+              </div>
+            </section>
+          </section>
+
+          <section class="wizard-step" data-setup-panel hidden aria-labelledby="delivery-heading">
+            <div class="step-heading">
+              <h2 id="delivery-heading" tabindex="-1">Delivery</h2>
+              <p>Choose the Jenkins pipeline, where it publishes and which checks it runs.</p>
+            </div>
+            <section class="setup-section" aria-labelledby="delivery-pipeline-heading">
+              <header class="setup-section-heading"><h3 id="delivery-pipeline-heading">Jenkins pipeline</h3></header>
+              <div class="wizard-fields wizard-fields-two">
+                <div><label for="pipeline_mode">Jenkinsfile source</label><select id="pipeline_mode" name="pipeline_mode">
+                    <option value="generate">Generate a Jenkinsfile</option>
+                    <option value="existing">Use existing Jenkinsfile</option>
+                  </select></div>
+                <div id="generated-jenkins-job-fields">
+                  <label for="generated_jenkins_job">Preview job name</label>
+                  <input id="generated_jenkins_job" name="generated_jenkins_job" maxlength="180"
+                  pattern="[A-Za-z0-9_][A-Za-z0-9_.\-]*" autocomplete="off" placeholder="Project name" aria-describedby="generated-jenkins-job-help">
+                  <p class="field-help" id="generated-jenkins-job-help">InfraPilot configures this dedicated job during bootstrap.</p>
+                </div>
+                <div id="existing-pipeline-fields" hidden><label for="existing_pipeline_path">Jenkinsfile path on main</label><input id="existing_pipeline_path" list="jenkins-files" name="existing_pipeline_path" value="Jenkinsfile" maxlength="180" required disabled>
+                  <div class="picker" data-source-picker="jenkins">
+                    <datalist id="jenkins-files"></datalist>
+                    <button class="button subtle" type="button" data-picker-action="paths">Load Jenkinsfiles from main</button>
+                    <p class="field-help" role="status" data-picker-status>You can also enter a path manually.</p>
+                    <p class="field-help">Your existing Jenkinsfile defines its own build and publishing stages. InfraPilot checks the build report before deploying to EKS.</p>
+                  </div>
+                </div>
+              </div>
+              <div id="jenkins-source-inspection" class="inline-actions" hidden>
+                <button class="button subtle" id="inspect-jenkins-source" type="button">Refresh Jenkins settings</button>
+                <p id="jenkins-source-status" role="status"></p>
+              </div>
+            <fieldset class="delivery-mapping" id="jenkins-generated-targets">
+              <legend class="setup-visually-hidden">Generated Jenkinsfile target</legend>
+              <details class="advanced-settings">
+                <summary><strong>Jenkinsfile path and build agent</strong><span class="ui-chevron" aria-hidden="true"></span></summary>
+                <div class="advanced-body">
+                  <div class="wizard-fields wizard-fields-two">
+                    <div><label for="generated_pipeline_path">Preview Jenkinsfile path</label><input id="generated_pipeline_path" name="generated_pipeline_path" value="Jenkinsfile.infrapilot" maxlength="180" required></div>
+                    <div><label for="jenkins_agent_label">Jenkins build agent label</label><input id="jenkins_agent_label" name="jenkins_agent_label" value="build-agent" maxlength="80" required></div>
+                  </div>
+                  <p class="field-help">Use an unused path in the app repository. The bundle, draft pull request and preview job use this same path.</p>
                 </div>
               </details>
             </fieldset>
-
-
-            <h3 id="ansible-source-heading">Ansible source</h3>
-            <div class="source-mode-grid" role="group" aria-labelledby="ansible-source-heading">
-              <label class="source-mode">
-                <input type="radio" name="ansible_mode" value="generate" checked>
-                <span><strong>Generate Ansible</strong><small>Generate configuration for Jenkins and Platform Ops.</small></span>
-              </label>
-              <label class="source-mode">
-                <input type="radio" name="ansible_mode" value="existing">
-                <span><strong>Use existing Ansible</strong><small>Select an Ansible repository, commit, and bootstrap playbook.</small></span>
-              </label>
-            </div>
-
-            <fieldset id="existing-ansible-fields" class="subpanel source-mode-ansible" hidden disabled>
-              <legend>Existing Ansible repository</legend>
-              <div class="wizard-fields wizard-fields-three">
-                <div><label for="ansible_repository">Repository (owner/name)</label><input id="ansible_repository" list="ansible-repositories" name="ansible_repository" placeholder="company/platform-config" required maxlength="181" autocomplete="off"></div>
-                <div><label for="ansible_commit">Pinned commit SHA</label><input id="ansible_commit" name="ansible_commit" required minlength="40" maxlength="40" spellcheck="false" autocomplete="off"></div>
-                <div><label for="ansible_directory">Root directory</label><input id="ansible_directory" list="ansible-roots" name="ansible_directory" value="." required maxlength="180"></div>
-              </div>
-              <p class="field-help">The playbook must accept the inventory variables InfraPilot gets from Terraform.</p>
-              <div class="picker" data-source-picker="ansible">
-                <datalist id="ansible-repositories"></datalist>
-                <datalist id="ansible-roots"></datalist>
-                <div class="inline-actions">
-                  <button class="button subtle" type="button" data-picker-action="repositories">Load repositories</button>
-                  <button class="button subtle" type="button" data-picker-action="branches">Load branches</button>
-                  <button class="button subtle" type="button" data-picker-action="paths">Load roots and playbooks</button>
+            <fieldset class="delivery-mapping" id="jenkins-bootstrap-settings">
+              <legend class="setup-visually-hidden">Jenkins administration</legend>
+              <details class="advanced-settings">
+                <summary><strong>Jenkins administration</strong><span class="ui-chevron" aria-hidden="true"></span></summary>
+                <div class="advanced-body">
+                  <div class="wizard-fields wizard-fields-two">
+                    <div><label for="jenkins_admin_username">Jenkins admin username</label><input id="jenkins_admin_username" name="jenkins_admin_username" value="admin" maxlength="80" required></div>
+                    <div><label for="jenkins_admin_password_variable">Admin password Vault variable</label><input id="jenkins_admin_password_variable" name="jenkins_admin_password_variable" value="vault_jenkins_admin_password" maxlength="100" required></div>
+                    <div><label for="jenkins_admin_api_variable">Admin API token Vault variable</label><input id="jenkins_admin_api_variable" name="jenkins_admin_api_variable" value="vault_jenkins_api_token" maxlength="100" required></div>
+                  </div>
                 </div>
-                <div class="wizard-fields wizard-fields-two">
-                  <div hidden><label for="ansible-branch">Branch</label><select id="ansible-branch" data-picker-branch></select></div>
-                  <div><label for="ansible_playbook">Bootstrap playbook</label><input id="ansible_playbook" name="ansible_playbook" value="playbooks/site.yml" list="ansible-playbooks" maxlength="180" required><datalist id="ansible-playbooks"></datalist></div>
-                </div>
-                <p class="field-help" role="status" data-picker-status>Load repositories to see likely matches first. You can also enter a repository, commit, and path manually.</p>
-              </div>
+              </details>
             </fieldset>
-            <button class="button secondary" type="button" data-open-secrets>Test Ansible Vault access</button>
+            <fieldset class="delivery-mapping" data-generated-pipeline-settings>
+                <legend class="setup-visually-hidden">GitHub checkout credential</legend>
+                <details class="advanced-settings">
+                  <summary><strong>GitHub checkout credential mapping</strong><span class="ui-chevron" aria-hidden="true"></span></summary>
+                  <div class="advanced-body">
+                    <div class="wizard-fields wizard-fields-two">
+                      <div><label for="release_github_credential_id">Jenkins credential ID</label><input id="release_github_credential_id" name="release_github_credential_id" value="github-token" maxlength="100" required></div>
+                      <div><label for="release_github_vault_variable">Ansible Vault variable</label><input id="release_github_vault_variable" name="release_github_vault_variable" value="vault_github_token" maxlength="100" pattern="[A-Za-z_][A-Za-z0-9_]*" required></div>
+                    </div>
+                    <p class="field-help">Enter the Vault variable name that holds the token.</p>
+                  </div>
+                </details>
+              </fieldset>
+            </section>
+            <section class="setup-section" aria-labelledby="delivery-registry-heading">
+              <header class="setup-section-heading"><h3 id="delivery-registry-heading">Container registry</h3></header>
+              <div class="wizard-fields wizard-fields-two">
+                <div><label for="dockerhub_repository">Docker Hub image repository</label><input id="dockerhub_repository" name="dockerhub_repository" required placeholder="company/payments-api"></div>
+                <div id="generated-ansible-fields"><label for="dockerhub_username">Docker Hub login username</label><input id="dockerhub_username" name="dockerhub_username" required></div>
+              </div>
+              <fieldset class="delivery-mapping" data-generated-pipeline-settings>
+                <legend class="setup-visually-hidden">Docker Hub credential</legend>
+                <details class="advanced-settings">
+                  <summary><strong>Docker Hub credential mapping</strong><span class="ui-chevron" aria-hidden="true"></span></summary>
+                  <div class="advanced-body">
+                    <div class="wizard-fields wizard-fields-two"><div><label for="release_dockerhub_credential_id">Jenkins credential ID</label><input id="release_dockerhub_credential_id" name="release_dockerhub_credential_id" value="dockerhub-credentials" maxlength="100" required></div>
+                      <div><label for="release_dockerhub_vault_variable">Ansible Vault variable</label><input id="release_dockerhub_vault_variable" name="release_dockerhub_vault_variable" value="vault_dockerhub_token" maxlength="100" pattern="[A-Za-z_][A-Za-z0-9_]*" required></div></div>
+                    <p class="field-help">Enter the Vault variable name that holds the token.</p>
+                  </div>
+                </details>
+              </fieldset>
+            </section>
+            <fieldset class="delivery-checks" id="jenkins-reuse-mappings" hidden disabled>
+              <legend class="setup-visually-hidden">Bindings for the existing Jenkinsfile</legend>
+              <section class="setup-section" aria-labelledby="existing-pipeline-mappings-heading">
+                <header class="setup-section-heading">
+                  <h3 id="existing-pipeline-mappings-heading">Credentials for the existing Jenkinsfile</h3>
+                  <p>Load the Jenkinsfile settings, then confirm each Jenkins credential ID and its Vault variable.</p>
+                </header>
+                <details class="advanced-settings" id="reuse-mappings-details">
+                  <summary><strong>Credential and tool mappings</strong><span class="ui-chevron" aria-hidden="true"></span></summary>
+                  <div class="advanced-body setup-scan-settings">
+                    <div><label for="reuse_agent_label">Jenkins build agent label</label><input id="reuse_agent_label" name="reuse_agent_label" value="build-agent" maxlength="80" required></div>
+                  <section class="setup-setting-group">
+                    <h4>GitHub checkout</h4>
+                    <fieldset class="delivery-mapping" data-reuse-mapping="github">
+                      <legend class="setup-visually-hidden">GitHub checkout credential mapping</legend>
+                      <div class="wizard-fields wizard-fields-two">
+                      <div><label for="reuse_github_credential_id">Jenkins credential ID</label><input id="reuse_github_credential_id" name="reuse_github_credential_id" value="github-token" maxlength="100" required></div>
+                      <div><label for="reuse_github_vault_variable">Ansible Vault variable</label><input id="reuse_github_vault_variable" name="reuse_github_vault_variable" value="vault_github_token" maxlength="100" required></div>
+
+                      </div>
+                    </fieldset>
+                  </section>
+                  <section class="setup-setting-group">
+                    <h4>Docker Hub</h4>
+                    <fieldset class="delivery-mapping" data-reuse-mapping="dockerhub">
+                      <legend class="setup-visually-hidden">Docker Hub credential mapping</legend>
+                      <div class="wizard-fields wizard-fields-two">
+                      <div><label for="reuse_dockerhub_credential_id">Jenkins credential ID</label><input id="reuse_dockerhub_credential_id" name="reuse_dockerhub_credential_id" value="dockerhub-credentials" maxlength="100" required></div>
+                      <div><label for="reuse_dockerhub_vault_variable">Ansible Vault variable</label><input id="reuse_dockerhub_vault_variable" name="reuse_dockerhub_vault_variable" value="vault_dockerhub_token" maxlength="100" required></div>
+
+                      </div>
+                    </fieldset>
+                  </section>
+                  <section class="setup-setting-group">
+                    <h4>SonarCloud</h4>
+                    <label><input type="checkbox" name="reuse_sonar_enabled"> Configure SonarCloud</label>
+                    <fieldset class="delivery-mapping" data-reuse-mapping="sonar">
+                      <legend class="setup-visually-hidden">SonarCloud credential mapping</legend>
+                      <div class="wizard-fields wizard-fields-two">
+                      <div><label for="reuse_sonar_credential_id">Jenkins credential ID</label><input id="reuse_sonar_credential_id" name="reuse_sonar_credential_id" value="sonarcloud-token" maxlength="100" required></div>
+                      <div><label for="reuse_sonar_vault_variable">Ansible Vault variable</label><input id="reuse_sonar_vault_variable" name="reuse_sonar_vault_variable" value="vault_sonarcloud_token" maxlength="100" required></div>
+                      <div><label for="reuse_sonar_installation">Jenkins installation name</label><input id="reuse_sonar_installation" name="reuse_sonar_installation" value="DP-SonarCloud" maxlength="100" required></div>
+
+                      </div>
+                    </fieldset>
+                  </section>
+                  <section class="setup-setting-group">
+                    <h4>Snyk</h4>
+                    <label><input type="checkbox" name="reuse_snyk_enabled"> Configure Snyk</label>
+                    <fieldset class="delivery-mapping" data-reuse-mapping="snyk">
+                      <legend class="setup-visually-hidden">Snyk credential mapping</legend>
+                      <div class="wizard-fields wizard-fields-two">
+                      <div><label for="reuse_snyk_credential_id">Jenkins credential ID</label><input id="reuse_snyk_credential_id" name="reuse_snyk_credential_id" value="snyk-token" maxlength="100" required></div>
+                      <div><label for="reuse_snyk_vault_variable">Ansible Vault variable</label><input id="reuse_snyk_vault_variable" name="reuse_snyk_vault_variable" value="vault_snyk_token" maxlength="100" required></div>
+                      <div><label for="reuse_snyk_installation">Jenkins installation name</label><input id="reuse_snyk_installation" name="reuse_snyk_installation" value="DP-Snyk" maxlength="100" required></div>
+
+                      </div>
+                    </fieldset>
+                  </section>
+                  <section class="setup-setting-group">
+                    <h4>Artifactory</h4>
+                    <label><input type="checkbox" name="reuse_artifactory_enabled"> Configure Artifactory</label>
+                    <fieldset class="delivery-mapping" data-reuse-mapping="artifactory">
+                      <legend class="setup-visually-hidden">Artifactory credential mapping</legend>
+                      <div class="wizard-fields wizard-fields-two">
+                      <div><label for="reuse_artifactory_credential_id">Jenkins credential ID</label><input id="reuse_artifactory_credential_id" name="reuse_artifactory_credential_id" value="artifactory-token" maxlength="100" required></div>
+                      <div><label for="reuse_artifactory_vault_variable">Ansible Vault variable</label><input id="reuse_artifactory_vault_variable" name="reuse_artifactory_vault_variable" value="vault_artifactory_token" maxlength="100" required></div>
+
+                      </div>
+                    </fieldset>
+                  </section>
+                  </div>
+                </details>
+              </section>
+            </fieldset>
+            <fieldset class="delivery-checks" id="pipeline-generation-fields" aria-labelledby="delivery-checks-heading">
+              <section class="setup-section">
+                <header class="setup-section-heading">
+                  <h3 id="delivery-checks-heading">Release checks</h3>
+                  <p>Maven tests, JaCoCo coverage and Trivy image scanning are required.</p>
+                </header>
+                <details class="advanced-settings">
+                  <summary>
+                    <span><strong>Coverage and Trivy settings</strong><small>Set coverage minimums or adjust the image scan</small></span>
+                    <span class="ui-chevron" aria-hidden="true"></span>
+                  </summary>
+                  <div class="advanced-body setup-scan-settings">
+                    <h4>JaCoCo coverage</h4>
+                    <div class="wizard-fields wizard-fields-two">
+                      <div><label for="release_minimum_line">Minimum line coverage (%)</label><input id="release_minimum_line" name="release_minimum_line" value="" type="number" min="0" max="100" step="1"></div>
+                      <div><label for="release_minimum_branch">Minimum branch coverage (%)</label><input id="release_minimum_branch" name="release_minimum_branch" value="" type="number" min="0" max="100" step="1"></div>
+                    </div>
+                    <h4>Trivy image scanning</h4>
+                    <div class="wizard-fields wizard-fields-two">
+                      <div><label for="release_trivy_severity">Trivy blocking severity</label><select id="release_trivy_severity" name="release_trivy_severity"><option value="HIGH,CRITICAL">High and critical</option><option value="CRITICAL">Critical</option></select></div>
+                      <div><label for="release_trivy_unfixed">Trivy findings without fixes</label><select id="release_trivy_unfixed" name="release_trivy_unfixed"><option value="ignore">Ignore unfixed findings</option><option value="include">Include unfixed findings</option></select></div>
+                      <div><label for="release_trivy_timeout">Trivy scan timeout (minutes)</label><input id="release_trivy_timeout" name="release_trivy_timeout" type="number" min="1" max="30" step="1" value="10" required></div>
+                      <div><label for="release_trivy_ignore_file">Trivy ignore file in the app repo (optional)</label><input id="release_trivy_ignore_file" name="release_trivy_ignore_file" maxlength="180" placeholder=".trivyignore"></div>
+                    </div>
+                  </div>
+                </details>
+                <div class="delivery-integrations">
+                  <h4>Optional checks</h4>
+                  <div class="inline-actions" id="release-lookup" hidden><button class="button subtle" id="read-release-settings" type="button">Read settings from app repository</button><span id="release-settings-status" role="status"></span></div>
+                  <div class="integration-card">
+                    <label class="integration-choice">
+                      <input type="checkbox" name="release_sonar_enabled" aria-controls="sonar-release-fields">
+                      <span><strong>SonarCloud</strong><small>Require the quality gate assigned to your SonarCloud project.</small></span>
+                    </label>
+                    <fieldset id="sonar-release-fields" aria-label="SonarCloud settings" hidden disabled>
+                      <div class="wizard-fields wizard-fields-two">
+                        <div><label for="sonar_project">SonarCloud project key</label><input id="sonar_project" name="sonar_project" value="" required></div>
+                        <div><label for="sonar_organization">SonarCloud organization</label><input id="sonar_organization" name="sonar_organization" value="" required></div>
+                        <div><label for="release_sonar_installation">Jenkins installation name</label><input id="release_sonar_installation" name="release_sonar_installation" value="DP-SonarCloud" maxlength="100" required></div>
+                        <div><label for="release_sonar_credential_id">Jenkins credential ID</label><input id="release_sonar_credential_id" name="release_sonar_credential_id" value="sonarcloud-token" maxlength="100" required></div>
+                        <div><label for="release_sonar_vault_variable">Ansible Vault variable</label><input id="release_sonar_vault_variable" name="release_sonar_vault_variable" value="vault_sonarcloud_token" maxlength="100" pattern="[A-Za-z_][A-Za-z0-9_]*" required></div>
+                      </div>
+                    </fieldset>
+                  </div>
+                  <div class="integration-card">
+                    <label class="integration-choice">
+                      <input type="checkbox" name="release_snyk_enabled" aria-controls="snyk-release-fields">
+                      <span><strong>Snyk</strong><small>Scan application dependencies and block at the selected severity.</small></span>
+                    </label>
+                    <fieldset id="snyk-release-fields" aria-label="Snyk settings" hidden disabled>
+                      <div class="wizard-fields wizard-fields-two">
+                        <div><label for="snyk_organization">Snyk organization</label><input id="snyk_organization" name="snyk_organization" value="" required></div>
+                        <div><label for="snyk_project">Snyk project name (optional)</label><input id="snyk_project" name="snyk_project" placeholder="Uses your project name" maxlength="100"></div>
+                        <div class="integration-options"><label><input type="checkbox" name="release_snyk_monitor"> Monitor project on build</label></div>
+                        <div><label for="release_snyk_severity">Snyk blocking severity</label><select id="release_snyk_severity" name="release_snyk_severity"><option value="low">Low</option><option value="medium">Medium</option><option value="high" selected>High</option><option value="critical">Critical</option></select></div>
+                        <div><label for="release_snyk_installation">Jenkins installation name</label><input id="release_snyk_installation" name="release_snyk_installation" value="DP-Snyk" maxlength="100" required></div>
+                        <div><label for="release_snyk_credential_id">Jenkins credential ID</label><input id="release_snyk_credential_id" name="release_snyk_credential_id" value="snyk-token" maxlength="100" required></div>
+                        <div><label for="release_snyk_vault_variable">Ansible Vault variable</label><input id="release_snyk_vault_variable" name="release_snyk_vault_variable" value="vault_snyk_token" maxlength="100" pattern="[A-Za-z_][A-Za-z0-9_]*" required></div>
+                      </div>
+                    </fieldset>
+                  </div>
+                </div>
+              </section>
+              <section class="setup-section" aria-labelledby="delivery-artifacts-heading">
+                <header class="setup-section-heading">
+                  <h3 id="delivery-artifacts-heading">Maven artifacts</h3>
+                  <p>Optionally publish the verified JAR to JFrog Artifactory.</p>
+                </header>
+                <div class="wizard-fields wizard-fields-two">
+                  <div><label for="artifact_mode">Artifact destination</label><select id="artifact_mode" name="artifact_mode"><option value="none">Skip Maven publishing</option><option value="artifactory">Publish to JFrog Artifactory</option></select></div>
+                </div>
+                <fieldset data-artifactory aria-label="Artifactory settings" hidden disabled>
+                  <div class="wizard-fields wizard-fields-two">
+                    <div><label for="artifact_url">Artifactory HTTPS Maven repository URL</label><input id="artifact_url" name="artifact_url" value="" type="url" required></div>
+                    <div><label for="artifact_user">Artifactory username</label><input id="artifact_user" name="artifact_user" value="dp-jenkins" required></div>
+                    <div><label for="release_artifactory_credential_id">Jenkins credential ID</label><input id="release_artifactory_credential_id" name="release_artifactory_credential_id" value="artifactory-token" maxlength="100" required></div>
+                    <div><label for="release_artifactory_vault_variable">Ansible Vault variable</label><input id="release_artifactory_vault_variable" name="release_artifactory_vault_variable" value="vault_artifactory_token" maxlength="100" pattern="[A-Za-z_][A-Za-z0-9_]*" required></div>
+                  </div>
+                </fieldset>
+              </section>
+            </fieldset>
           </section>
 
-      <section class="wizard-step" data-setup-panel hidden aria-labelledby="delivery-heading">
-      <h2 id="delivery-heading" tabindex="-1">Delivery</h2>
-      <div class="wizard-fields wizard-fields-two">
-        <div><label for="pipeline_mode">Jenkinsfile source</label><select id="pipeline_mode" name="pipeline_mode">
-          <option value="generate">Generate an InfraPilot Jenkinsfile</option>
-          <option value="existing">Use existing Jenkinsfile</option>
-        </select></div>
-        <div id="generated-jenkins-job-fields">
-          <label for="generated_jenkins_job">Jenkins job to create</label>
-          <input id="generated_jenkins_job" name="generated_jenkins_job" maxlength="180"
-                 pattern="[A-Za-z0-9_][A-Za-z0-9_.\-]*" autocomplete="off" placeholder="Project name" aria-describedby="generated-jenkins-job-help">
-          <p class="field-help" id="generated-jenkins-job-help">Leave blank to use the project name. Ansible creates this job at the top level in Jenkins.</p>
-        </div>
-        <div id="existing-jenkins-job-fields" hidden>
-          <div id="resolved-jenkins-job" hidden>
-            <h3>Jenkins job from Ansible</h3>
-            <strong id="resolved-jenkins-job-name"></strong>
-          </div>
-          <div id="existing-jenkins-job-manual" hidden>
-            <label for="ansible_jenkins_job">Jenkins job configured by Ansible</label>
-            <input id="ansible_jenkins_job" name="ansible_jenkins_job" list="existing-jenkins-jobs"
-                   required maxlength="180" autocomplete="off" aria-describedby="existing-jenkins-job-status" disabled>
-            <datalist id="existing-jenkins-jobs"></datalist>
-          </div>
-          <p class="field-help" id="existing-jenkins-job-status" role="status" tabindex="-1"></p>
-        </div>
-        <div id="existing-pipeline-fields" hidden><label for="existing_pipeline_path">Jenkinsfile path on main</label><input id="existing_pipeline_path" list="jenkins-files" name="existing_pipeline_path" value="Jenkinsfile" maxlength="180" required disabled>
-          <div class="picker" data-source-picker="jenkins">
-            <datalist id="jenkins-files"></datalist>
-            <button class="button subtle" type="button" data-picker-action="paths">Load Jenkinsfiles from main</button>
-            <p class="field-help" role="status" data-picker-status>You can also enter a path manually.</p>
-          </div>
-        </div>
-      </div>
-      <h3>Container registry</h3>
-      <div class="wizard-fields wizard-fields-two">
-        <div><label for="dockerhub_repository">Docker Hub image repository</label><input id="dockerhub_repository" name="dockerhub_repository" required placeholder="company/payments-api"></div>
-        <div id="generated-ansible-fields"><label for="dockerhub_username">Docker Hub login username</label><input id="dockerhub_username" name="dockerhub_username" required></div>
-      </div>
-      <fieldset id="pipeline-generation-fields">
-        <legend>Release checks</legend>
-        <div class="inline-actions"><button id="read-release-settings" type="button">Read settings from app repository</button><span id="release-settings-status" role="status"></span></div>
-        <div class="wizard-fields wizard-fields-two">
-        <div><label for="sonar_project">SonarCloud project key</label><input id="sonar_project" name="sonar_project" required></div>
-        <div><label for="sonar_organization">SonarCloud organization</label><input id="sonar_organization" name="sonar_organization" required></div>
-        <div><label for="snyk_organization">Snyk organization</label><input id="snyk_organization" name="snyk_organization" required></div>
-      </div>
-      <p>Jenkins uses the credentials configured on the controller.</p>
-
-      <h3>Maven artifacts</h3>
-      <div class="wizard-fields wizard-fields-two">
-        <div><label for="artifact_mode">Artifact destination</label><select id="artifact_mode" name="artifact_mode"><option value="none">Skip Maven publishing</option><option value="artifactory">Existing Artifactory repository</option></select></div>
-        <div data-artifactory hidden><label for="artifact_url">Artifactory HTTPS repository URL</label><input id="artifact_url" name="artifact_url" type="url" disabled></div>
-        <div data-artifactory hidden><label for="artifact_user">Artifactory username</label><input id="artifact_user" name="artifact_user" value="dp-jenkins" disabled></div>
-      </div>
-      </fieldset>
-      </section>
       <section class="wizard-step" data-setup-panel hidden aria-labelledby="review-heading">
       <h2 id="review-heading" tabindex="-1">Review and publish</h2>
       <dl class="review-list" id="review-summary"></dl>
+      <div id="jenkinsfile-preview">
+        <button class="button secondary" id="preview-jenkinsfile" type="button">Preview generated Jenkinsfile</button>
+        <p id="jenkinsfile-preview-status" role="status"></p>
+        <pre class="publish-diff" id="jenkinsfile-preview-code" tabindex="0" aria-label="Generated Jenkinsfile" hidden></pre>
+      </div>
       <p>Validate the handoff and review the proposed changes before publishing or downloading.</p>
       <h3>Validate setup</h3>
       <p>Check the selected files with sample EC2 addresses before bootstrapping.</p>
@@ -366,10 +599,23 @@
 
   <dialog id="bootstrap-secrets-dialog" class="secrets-dialog" aria-labelledby="secrets-heading">
     <form id="bootstrap-secrets-form" method="dialog">
-      <div class="dialog-heading"><div><h2 id="secrets-heading">Test Ansible Vault access</h2><p>Test the Vault for the selected Ansible source.</p></div><button class="dialog-close" type="button" data-close-secrets aria-label="Close">×</button></div>
-      <div class="wizard-fields wizard-fields-one"><div><label for="vault_password">Ansible Vault password</label><input id="vault_password" name="password" type="password" maxlength="4096" autocomplete="off" required></div></div>
-      <p id="bootstrap-secrets-status" role="status"></p>
-      <div class="dialog-actions"><button class="button secondary" type="button" data-close-secrets>Cancel</button><button class="button primary" type="submit">Test secrets access</button></div>
+      <div class="dialog-heading"><div><h2 id="secrets-heading">Test Ansible Vault access</h2></div><button class="dialog-close" type="button" data-close-secrets aria-label="Close">×</button></div>
+      <p class="vault-dialog-source" id="vault-dialog-source"></p>
+      <div class="wizard-fields wizard-fields-one">
+        <div>
+          <label for="vault-test-password">Ansible Vault password</label>
+          <input id="vault-test-password" type="password" autocomplete="off" maxlength="4096"
+                 aria-describedby="vault-test-password-help">
+          <p class="field-help" id="vault-test-password-help">Used only for this test. Leave blank to use the password file configured on the runner.</p>
+        </div>
+      </div>
+      <div class="vault-announcement" role="status" aria-atomic="true">
+        <div class="vault-feedback" id="bootstrap-secrets-status" data-vault-feedback hidden>
+          <span class="vault-feedback-icon" aria-hidden="true"></span>
+          <div><strong data-vault-title></strong><p data-vault-detail></p></div>
+        </div>
+      </div>
+      <div class="dialog-actions"><button class="button secondary" type="button" data-close-secrets>Close</button><button class="button primary" type="submit">Test Vault access</button></div>
     </form>
   </dialog>
 </body>

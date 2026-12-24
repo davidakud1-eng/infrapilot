@@ -10,7 +10,7 @@ from zipfile import ZipFile
 import hcl2
 from pydantic import ValidationError
 
-from infrapilot.onboarding import ANSIBLE_NOTES, TERRAFORM_NOTES, OnboardingRequest, ansible_files, bundle, project_comments, terraform_files
+from infrapilot.onboarding import ANSIBLE_NOTES, TERRAFORM_NOTES, OnboardingRequest, ansible_files, bundle, project_comments, render_jenkinsfile, terraform_files
 from infrapilot.onboarding_aws import ami_options, aws_json, instance_type_options
 
 
@@ -311,12 +311,30 @@ class OnboardingInputTest(unittest.TestCase):
             with ZipFile(io.BytesIO(bundle(request))) as archive:
                 pipeline = archive.read("app/Jenkinsfile").decode()
                 self.assertNotIn("terraform/jenkins_agent_ssh.tf", archive.namelist())
+        self.assertEqual(pipeline, render_jenkinsfile(request))
+        self.assertNotIn("Publish Maven artifact to Artifactory", pipeline)
+        for step in ("mvn -B clean verify", "jacoco.xml", "snykSecurity", "sonar.qualitygate.wait=true", "trivy image"):
+            self.assertIn(step, pipeline)
         self.assertIn("stage('Publish Verified InfraPilot Image')", pipeline)
         self.assertIn("archiveArtifacts artifacts: 'infrapilot-build-report.json'", pipeline)
         self.assertIn('"repository": "company/payments-api"', pipeline)
         for inherited in ("env.INFRAPILOT_BUILD", "stage('Deploy to EKS')", "helm upgrade", "kubectl"):
             self.assertNotIn(inherited, pipeline)
 
+
+    def test_jenkinsfile_preview_reflects_optional_artifactory_configuration(self):
+        request = OnboardingRequest.model_validate({
+            **self.settings,
+            "existing_terraform": {"repository": "company/platform", "commit": "a" * 40},
+            "existing_ansible": {"repository": "company/config", "commit": "b" * 40, "jenkins_job": "payments"},
+            "artifactory": {"repository_url": "https://example.test/maven-release", "username": "ci"},
+        })
+        script = render_jenkinsfile(request)
+        self.assertIn("Publish Maven artifact to Artifactory", script)
+        self.assertIn("https://example.test/maven-release", script)
+        self.assertIn("withCredentials", script)
+        with ZipFile(io.BytesIO(bundle(request))) as archive:
+            self.assertEqual(script, archive.read("app/Jenkinsfile").decode())
 
     def test_generated_comments_name_the_target_and_leave_settings_intact(self):
         request = OnboardingRequest.model_validate({**self.settings, "name": "dp-payments"})

@@ -7,25 +7,33 @@ from infrapilot.db import connect
 from infrapilot.jenkins import enqueue_build, jenkins_settings
 
 
+def resolved_job(run, project):
+    if run["request"].get("profile") == "jenkins-eks":
+        name = (run.get("plan") or {}).get("preview_job_name")
+        if name:
+            return name
+    return project["job"] if project else None
+
+
 def run_settings(run_id):
     with connect() as conn:
-        run = conn.execute("SELECT request FROM runs WHERE id = %s", (run_id,)).fetchone()
+        run = conn.execute("SELECT request, plan FROM runs WHERE id = %s", (run_id,)).fetchone()
     if run is None:
         raise ValueError("Unknown InfraPilot run.")
     project = jenkins_project(run["request"])
-    return jenkins_settings(project["job"] if project else None)
+    return jenkins_settings(resolved_job(run, project))
 
 
 def start_jenkins(run_id):
     with connect() as conn:
         run = conn.execute(
-            "SELECT request FROM runs WHERE id = %s AND status = 'planned' FOR UPDATE",
+            "SELECT request, plan FROM runs WHERE id = %s AND status = 'planned' FOR UPDATE",
             (run_id,),
         ).fetchone()
         if run is None:
             raise ValueError("A planned run is required to start a Jenkins build.")
         project = jenkins_project(run["request"])
-        base, job_url, auth = jenkins_settings(project["job"] if project else None)
+        base, job_url, auth = jenkins_settings(resolved_job(run, project))
         repository = project["repository"] if project else os.environ.get("INFRAPILOT_JENKINS_REPOSITORY", "")
         if run["request"]["repository"] != repository:
             raise ValueError("The run repository does not match the configured Jenkins job.")

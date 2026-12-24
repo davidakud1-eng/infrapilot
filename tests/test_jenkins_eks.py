@@ -46,6 +46,32 @@ class JenkinsEksTest(unittest.TestCase):
                 self.assertEqual(result["namespace_uid"], "namespace-uid")
                 preflight.assert_called_once_with(CONTEXT, NAMESPACE)
 
+    def test_dedicated_job_uses_the_manifest_instead_of_the_legacy_job_env(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            directory = Path(tmp)
+            name = "infrapilot-app-preview"
+            url = f"https://jenkins.example.test/job/{name}"
+            preview = {"name": name, "repository": REPOSITORY, "script_path": "Jenkinsfile"}
+            (directory / "terraform-output.json").write_bytes(FIXTURE.read_bytes())
+            state = {"stage": "ready", "enable_eks": True, "jenkins_job": url, "preview_job": preview}
+            (directory / "bootstrap.json").write_text(json.dumps(state), encoding="utf-8")
+            config = directory / "project.json"
+            manifest = {
+                "repository": REPOSITORY, "preview_job": preview,
+                "jenkins": {"job": name, "pipeline_path": "Jenkinsfile",
+                            "image_repository": IMAGE_REPOSITORY, "pipeline_mode": "existing"},
+            }
+            config.write_text(json.dumps(manifest), encoding="utf-8")
+            with patch("infrapilot.jenkins_eks.check_target", return_value={"authorization": "allowed"}), \
+                 patch("infrapilot.jenkins_eks.jenkins_settings", return_value=("https://jenkins.example.test", url, "auth")) as settings, \
+                 patch("infrapilot.jenkins_eks.check_jenkins_ready"), \
+                 patch("infrapilot.jenkins_eks.namespace_uid", return_value="namespace-uid"), \
+                 patch.dict("os.environ", {"INFRAPILOT_JENKINS_REPOSITORY": REPOSITORY, "INFRAPILOT_JENKINS_JOB": "old-job"}):
+                result = configuration(directory, CONTEXT, NAMESPACE, IMAGE_REPOSITORY, project_config=config)
+            settings.assert_called_once_with(name)
+            self.assertEqual(result["preview_job_name"], name)
+            self.assertNotIn("release_policy", result)
+
     def test_worker_waits_then_deploys_and_recovers_without_rebuilding(self):
         run = {"id": uuid4(), "request": {"repository": REPOSITORY, "profile": "jenkins-eks"},
                "deployment_status": None}

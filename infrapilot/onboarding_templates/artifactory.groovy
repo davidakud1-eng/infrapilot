@@ -1,6 +1,6 @@
         stage('Publish Maven artifact to Artifactory') {
             steps {
-                withCredentials([string(credentialsId: 'artifactory-token', variable: 'ARTIFACTORY_TOKEN')]) {
+                withCredentials([string(credentialsId: '@@ARTIFACTORY_CREDENTIAL@@', variable: 'ARTIFACTORY_TOKEN')]) {
                     sh '''
                         set +x
                         set -eu
@@ -17,9 +17,8 @@
   </servers>
 </settings>
 MAVEN_SETTINGS
-                        mvn -B --settings "$settings" deploy -DskipTests \
-                            '-DaltDeploymentRepository=infrapilot-artifacts::@@ARTIFACTORY_URL@@'
+@@MAVEN_DEPLOY@@
                     '''
                 }
-            }
+@@ARTIFACTORY_RESULT@@            }
         }

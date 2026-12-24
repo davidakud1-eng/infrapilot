@@ -657,20 +657,36 @@ infrapilot bootstrap-check-vault --ansible-repo ../dp-ansible \
   --vault-password-file ~/.config/ansible/vault-pass
 ```
 
-Open **Bootstrap secrets**, enter the Vault password and click **Test
-secrets access**. A Windows InfraPilot server runs the check in the default
-WSL distribution using its Python 3 and `ansible-vault`. Set
-`INFRAPILOT_WSL_DISTRO` before starting the server if your bootstrap
-checkout is in a different distribution. A Linux InfraPilot server runs
-the check locally.
+To test access from the onboarding UI, store the password in a regular file
+owned by the Linux or WSL runner with mode `0600` or `0400`. Set
+`INFRAPILOT_BOOTSTRAP_VAULT_PASSWORD_FILE` to its absolute path in the
+environment that starts InfraPilot. A Windows server uses the WSL path,
+such as `/home/operator/.config/ansible/vault-pass`. It runs the check with
+Python 3 and `ansible-vault` in the default WSL distribution. Set
+`INFRAPILOT_WSL_DISTRO` if the bootstrap checkout uses another distribution.
 
-InfraPilot uses the Ansible source selected above to find
-`inventory/group_vars/all/vault.yml`. For generated Ansible, use an extracted
-bundle in the runner's home or Downloads directory, run InfraPilot from the
-bundle directory, or set `INFRAPILOT_BOOTSTRAP_ANSIBLE_REPO` to the generated
-checkout. Its project manifest must match the form.
-The browser test uses the entered password once. Bootstrap still uses
-its configured password source and checks it again before applying.
+On **Platform**, optionally enter the absolute Linux or WSL path of an
+existing encrypted Vault YAML file. Click **Test Ansible Vault access**
+to check that it unlocks and contains the variable names selected in
+Delivery. Enter the Vault password in the dialog for a one-time test, or
+leave it blank to use the runner's configured password file. Bootstrap
+uses the runner's password file or the explicit CLI password-file option. InfraPilot keeps the path in the downloaded `project.json`.
+Pass that file to `bootstrap-plan --project-config ./project.json`.
+During apply, InfraPilot copies the encrypted bytes into
+`inventory/group_vars/all/vault.yml` in a temporary working copy and
+verifies them before Terraform applies. The source checkout stays local
+and the working copy is removed on exit. Direct `bootstrap-configure`
+also accepts `--project-config`.
+
+When the path is blank, InfraPilot finds `inventory/group_vars/all/vault.yml`
+in the selected checkout. For
+generated Ansible, extract its bundle in the runner's home or Downloads
+directory, start InfraPilot from the bundle directory, or set
+`INFRAPILOT_BOOTSTRAP_ANSIBLE_REPO` to the generated checkout with its
+matching project manifest. The same password file setting is accepted by
+the Linux or WSL bootstrap commands. An explicit `--vault-password-file`
+takes precedence. Keep the password file outside both Git repositories and
+the bundle.
 
 For an authorized apply, configure the Jenkins HTTPS endpoint, job and
 credentials before invoking the following command. Use the SHA-256 printed
@@ -719,8 +735,8 @@ systemd installation and dashboard access.
 ### Run a Jenkins preview against bootstrapped EKS
 
 Run the EKS worker on the InfraPilot host with its database settings,
-trusted kubeconfig, and the same Jenkins URL, job, user and API token
-used for bootstrap. Set `INFRAPILOT_JENKINS_REPOSITORY` to the source
+trusted kubeconfig, and the same Jenkins URL, user and API token used for
+bootstrap. The dedicated preview job comes from the approved manifest. Set `INFRAPILOT_JENKINS_REPOSITORY` to the source
 repository that job is configured to build. The worker uses the Java
 chart defaults of port 8080 and `/actuator/health` for this path.
 
@@ -732,20 +748,27 @@ output. Use an existing preview namespace with the permissions verified
 by `preflight-eks`. The cluster must be able to pull the approved image.
 
 The configured job builds the requested SHA and archives
-`infrapilot-build-report.json`. Use the example in
-`examples/jenkins-report-stage.groovy` to adapt the build-only job.
-EKS requires tests, JaCoCo, Sonar, Snyk, and an image scan for the exact
-published digest. The existing infrastructure Jenkins pipeline should
-continue to serve its own workflow. Configure a separate build job for
-the InfraPilot flow.
-
-Start the worker with the approved target and image repository.
+`infrapilot-build-report.json`. A newly generated Jenkinsfile produces schema
+2 evidence for tests, JaCoCo, Trivy on the published image digest, and any
+enabled SonarCloud, Snyk, or Artifactory checks. Start the worker with the
+reviewed `project.json` from the same onboarding bundle. Keep that file
+under operator control on the worker. InfraPilot records the approved
+policy in each preview plan and checks the assigned build's report against
+it before deployment.
 
 ```sh
 infrapilot worker-jenkins-eks --bootstrap-run-dir /path/to/bootstrap-run \
   --context EXPECTED_EKS_CLUSTER_ARN --namespace infrapilot-preview \
-  --image-repository APPROVED_REGISTRY_IMAGE_REPOSITORY
+  --image-repository APPROVED_REGISTRY_IMAGE_REPOSITORY \
+  --project-config /path/to/project.json
 ```
+
+For a dedicated preview job using an existing Jenkinsfile, pass the
+manifest even when the script produces schema 1 evidence. Older setups
+without a dedicated preview job can omit `--project-config`. The existing
+example in `examples/jenkins-report-stage.groovy` describes that contract,
+which requires tests, JaCoCo, Sonar, Snyk, and an image scan for the exact
+published digest.
 
 In a second shell, with the InfraPilot API running, submit the request.
 
@@ -786,6 +809,46 @@ app repository. It displays a single match directly and opens an editable
 field if several jobs match or the lookup cannot resolve a job. The
 Jenkinsfile source is available regardless of the Terraform or Ansible
 source choice.
+
+For a generated Jenkinsfile, Jenkins publishes JUnit results after
+`mvn clean test`. If enabled, Snyk scans dependencies next. Maven then
+packages the Spring Boot JAR and generates JaCoCo coverage. Jenkins checks
+the executable JAR's health endpoint, runs the SonarCloud quality gate if
+enabled, and publishes the verified JAR to Artifactory if enabled.
+The Docker build follows. Trivy scans the local image before anything is
+pushed to Docker Hub. Jenkins then scans the pushed digest and archives
+the release report.
+
+Delivery and Review show the Jenkins installation names, credential IDs and
+Vault variable names used by each selected integration. Generated Ansible
+uses these mappings to configure the controller. Put the actual token values
+in the encrypted Vault. For reused Ansible, **Validate setup** checks the
+selected job and inspects the matching JCasC references in your checkout.
+
+Use **Preview generated Jenkinsfile** in Review to render the script
+used in the ZIP and GitHub publishing. Keep the ZIP's `project.json`
+for the EKS worker, including when publishing only a Jenkinsfile draft PR.
+
+The wizard sets up a dedicated preview job for all four combinations of
+generated or existing Ansible and Jenkinsfiles. Delivery reads supported
+settings from the selected sources. Review the job name, script path,
+registry and credential mappings before publishing.
+
+For generated pipelines, InfraPilot uses the same script path in the bundle,
+draft pull request and preview job. Add the file to the app's main branch
+before bootstrap. Reused Ansible checkouts keep their pinned source. During
+bootstrap, a private working copy supplies the preview job separately from
+the role's regular jobs. The preview job uses main and has no automatic
+polling triggers. Bootstrap refuses to update a Jenkins job with another
+owner's configuration.
+
+With generated Ansible and an existing Jenkinsfile, confirm the detected
+credential IDs and their matching Vault variables. Test Vault access after
+confirming the Jenkins administration fields. Pass the downloaded
+`project.json` to both bootstrap planning and the EKS worker. The manifest
+supplies the preview job and script path to bootstrap and the job identity
+to the worker. Each preview request still has to pass its release evidence
+checks.
 
 Choose **Use an existing Jenkins pipeline** if your job already builds the
 selected commit and produces the InfraPilot report. Supply its Jenkinsfile

@@ -143,14 +143,18 @@ function createSourceCombobox(datalist, input) {
 for (const picker of document.querySelectorAll("[data-source-picker]")) {
   const component = picker.dataset.sourcePicker;
   const platform = component === "terraform" || component === "ansible";
-  const repository = form.elements[platform ? `${component}_repository` : "repository"];
-  const commit = form.elements[`${component}_commit`];
+  const vault = component === "vault";
+  const repository = form.elements[vault ? "vault_github_repository" : platform ? `${component}_repository` : "repository"];
+  const commit = form.elements[vault ? "vault_github_commit" : `${component}_commit`];
+  const vaultPath = vault ? form.elements.vault_github_path : null;
   const root = form.elements[`${component}_directory`];
   const playbook = form.elements.ansible_playbook;
   const branch = picker.querySelector("[data-picker-branch]");
   const status = picker.querySelector("[data-picker-status]");
   const buttons = [...picker.querySelectorAll("[data-picker-action]")];
   const reposButton = picker.querySelector('[data-picker-action="repositories"]');
+  const branchesButton = picker.querySelector('[data-picker-action="branches"]');
+  const pathsButton = picker.querySelector('[data-picker-action="paths"]');
   const sourceOwner = form.elements.github_source_owner;
   const lists = new Map();
   const choiceLists = new Map([...picker.querySelectorAll("datalist")].map(datalist => {
@@ -159,6 +163,8 @@ for (const picker of document.querySelectorAll("[data-source-picker]")) {
   }));
   let roots = [];
   let revision = 0;
+  let vaultLookupTimer;
+  const vaultRequests = {repositories: 0, branches: 0, paths: 0};
 
   function fill(id, values) {
     choiceLists.get(id)(values);
@@ -175,10 +181,46 @@ for (const picker of document.querySelectorAll("[data-source-picker]")) {
     roots = [];
     if (platform) fill(`${component}-roots`, []);
     if (component === "jenkins") fill("jenkins-files", []);
+    if (vault) fill("vault-files", []);
     updatePlaybooks();
   }
 
-  if (component !== "application") {
+  function scheduleVaultLookup() {
+    if (!vault) return;
+    clearTimeout(vaultLookupTimer);
+    const selected = form.elements.vault_source_mode.value === "github";
+    if (!selected || repository.disabled || !verifiedConnection
+        || !/^[A-Za-z0-9_-]+\/[A-Za-z0-9][A-Za-z0-9_.-]*$/.test(repository.value.trim())) return;
+    vaultLookupTimer = setTimeout(() => {
+      if (/^[a-f0-9]{40}$/i.test(commit.value.trim())) pathsButton.click();
+      else if (!lists.has("branches")) branchesButton.click();
+    }, 300);
+  }
+
+  if (vault) {
+    let previousRepository = repository.value.trim().toLowerCase();
+    let previousCommit = commit.value.trim().toLowerCase();
+    repository.addEventListener("input", () => {
+      const name = repository.value.trim().toLowerCase();
+      if (name === previousRepository) return;
+      previousRepository = name;
+      vaultRequests.branches++;
+      lists.delete("branches");
+      branch.replaceChildren();
+      branch.parentElement.hidden = true;
+      branchesButton.textContent = branchesButton.dataset.defaultLabel;
+      resetPaths();
+      vaultPath.value = "";
+      commit.value = "";
+      commit.dispatchEvent(new Event("input", {bubbles: true}));
+    });
+    commit.addEventListener("input", () => {
+      const sha = commit.value.trim().toLowerCase();
+      if (sha !== previousCommit) vaultPath.value = "";
+      previousCommit = sha;
+      scheduleVaultLookup();
+    });
+  } else if (component !== "application") {
     repository.addEventListener("input", () => {
       revision++;
       resetPaths();
@@ -197,7 +239,8 @@ for (const picker of document.querySelectorAll("[data-source-picker]")) {
     });
   }
   commit?.addEventListener("input", () => {
-    revision++;
+    if (vault) vaultRequests.paths++;
+    else revision++;
     resetPaths();
     if (branch.selectedOptions[0]?.dataset.commit !== commit.value) branch.value = "";
     status.textContent = "";
@@ -214,7 +257,7 @@ for (const picker of document.querySelectorAll("[data-source-picker]")) {
     if (!sha) return;
     commit.value = sha;
     commit.dispatchEvent(new Event("input", {bubbles: true}));
-    picker.querySelector('[data-picker-action="paths"]').click();
+    if (!vault) pathsButton.click();
   });
 
   for (const button of buttons) {
@@ -222,7 +265,8 @@ for (const picker of document.querySelectorAll("[data-source-picker]")) {
     const label = button.textContent;
     button.dataset.defaultLabel = label;
     button.addEventListener("click", async () => {
-      const current = ++revision;
+      const current = vault ? ++vaultRequests[action] : ++revision;
+      const isCurrent = () => current === (vault ? vaultRequests[action] : revision);
       const previous = lists.get(action);
       const page = previous?.next ?? 1;
       const description = action === "paths" ? "files" : action;
@@ -232,13 +276,23 @@ for (const picker of document.querySelectorAll("[data-source-picker]")) {
         const data = await (await post("/onboarding/source-choices", {
           component, action, page,
           github_connection: verifiedConnection,
-          ...(action === "repositories" && sourceOwner.value.trim() ? {owner: sourceOwner.value.trim()} : {}),
+          ...(action === "repositories" && !vault && sourceOwner.value.trim() ? {owner: sourceOwner.value.trim()} : {}),
           ...(action === "repositories" ? {} : {repository: repository.value.trim()}),
-          ...(action === "paths" && platform ? {commit: commit.value.trim().toLowerCase()} : {}),
+          ...(action === "paths" && (platform || vault) ? {commit: commit.value.trim().toLowerCase()} : {}),
         })).json();
-        if (current !== revision) return;
+        if (!isCurrent()) return;
         if (action === "paths") {
-          if (platform) {
+          if (vault) {
+            fill("vault-files", data.paths);
+            if (!data.partial && data.paths.length === 1 && !vaultPath.value.trim()) {
+              vaultPath.value = data.paths[0];
+              vaultPath.dispatchEvent(new Event("input", {bubbles: true}));
+            }
+            status.textContent = data.partial
+              ? "Only part of the repository could be checked. Choose a result or enter the path manually."
+              : data.paths.length ? `${data.paths.length} encrypted Vault file(s) found at this commit.`
+                : "No encrypted Vault YAML files found at this commit. You can enter a path manually.";
+          } else if (platform) {
             roots = data.roots;
             fill(`${component}-roots`, roots.map(item => item.directory));
             if (roots.length && !roots.some(item => item.directory === root.value.trim())) {
@@ -270,14 +324,17 @@ for (const picker of document.querySelectorAll("[data-source-picker]")) {
             branch.value = choices.some(item => item.name === active) ? active : "";
             branch.parentElement.hidden = !choices.length;
           }
-          status.textContent = choices.length ? `${choices.length} ${description} loaded. Open the field’s dropdown or type a value.`
+          status.textContent = choices.length && vault && action === "branches"
+            ? "Select a branch to fill the pinned commit SHA."
+            : choices.length ? `${choices.length} ${description} loaded. Open the field’s dropdown or type a value.`
             : data.next_page ? `No matching ${description} on this page. Load more to continue.`
             : `No ${description} found. You can enter the source manually.`;
         }
       } catch (error) {
-        if (current === revision) status.textContent = error.message;
+        if (isCurrent()) status.textContent = error.message;
       } finally {
         button.disabled = !verifiedConnection;
+        if (vault && action !== "repositories" && !isCurrent()) scheduleVaultLookup();
       }
     });
   }
@@ -290,6 +347,7 @@ for (const picker of document.querySelectorAll("[data-source-picker]")) {
   }
 
   sourceOwner.addEventListener("input", () => {
+    if (vault) return;
     revision++;
     resetRepositories();
     status.textContent = "";
@@ -307,26 +365,35 @@ for (const picker of document.querySelectorAll("[data-source-picker]")) {
       button.textContent = button.dataset.defaultLabel;
       button.disabled = true;
     }
+    if (vault) {
+      clearTimeout(vaultLookupTimer);
+      for (const action of Object.keys(vaultRequests)) vaultRequests[action]++;
+    }
     status.textContent = "Verify a GitHub connection in Application to load choices.";
   });
   document.addEventListener("infrapilot:github-verified", () => {
     for (const button of buttons) button.disabled = false;
     status.textContent = "";
     loadRepositoriesIfNeeded();
+    scheduleVaultLookup();
   });
 
   function loadRepositoriesIfNeeded() {
-    if (!reposButton || !verifiedConnection || lists.has("repositories")) return;
-    if (component === "application" || form.elements[`${component}_mode`]?.value === "existing") {
+    if (!reposButton || reposButton.disabled || !verifiedConnection || lists.has("repositories")) return;
+    if (component === "application" || (vault && form.elements.vault_source_mode.value === "github")
+        || form.elements[`${component}_mode`]?.value === "existing") {
       reposButton.click();
     }
   }
 
   form.addEventListener("change", event => {
-    if (event.target.name === `${component}_mode` || event.target === sourceOwner) {
+    if (event.target.name === `${component}_mode` || (vault && event.target.name === "vault_source_mode")
+        || (!vault && event.target === sourceOwner)) {
       loadRepositoriesIfNeeded();
+      scheduleVaultLookup();
     }
   });
   for (const button of buttons) button.disabled = !verifiedConnection;
   loadRepositoriesIfNeeded();
+  scheduleVaultLookup();
 }

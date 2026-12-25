@@ -1,4 +1,9 @@
 const form = document.querySelector("#onboarding-form");
+const vaultSource = form.elements.vault_source_mode;
+const vaultDeviceFile = document.querySelector("#vault_device_file");
+const inventoryVaultStatus = document.querySelector("#inventory-vault-status");
+let inventoryDetection;
+let inventoryLookupTimer;
 const artifactMode = form.elements.artifact_mode;
 const status = document.querySelector("#onboarding-status");
 const button = document.querySelector("#generate");
@@ -263,6 +268,138 @@ function readJenkinsBindings() {
   return bindings;
 }
 
+function readGitHubVault() {
+  const fields = form.elements;
+  if (fields.vault_source_mode.value !== "github") return undefined;
+  return {
+    repository: fields.vault_github_repository.value.trim(),
+    commit: fields.vault_github_commit.value.trim().toLowerCase(),
+    path: fields.vault_github_path.value.trim(),
+    connection: verifiedConnection,
+  };
+}
+
+function inventoryVaultRequest() {
+  if (ansibleMode.value !== "existing") return undefined;
+  const fields = form.elements;
+  const repository = fields.ansible_repository.value.trim();
+  const commit = fields.ansible_commit.value.trim().toLowerCase();
+  const directory = fields.ansible_directory.value.trim() || ".";
+  if (!/^[A-Za-z0-9_-]+\/[A-Za-z0-9][A-Za-z0-9_.-]*$/.test(repository) || !/^[a-f0-9]{40}$/.test(commit)) return undefined;
+  return {existing_ansible: {repository, commit, directory}, github_connection: verifiedConnection};
+}
+
+function currentInventoryDetection() {
+  const request = inventoryVaultRequest();
+  return request && inventoryDetection?.key === JSON.stringify(request) ? inventoryDetection : undefined;
+}
+
+function updateVaultSourceFields() {
+  const existing = ansibleMode.value === "existing";
+  const detection = currentInventoryDetection();
+  const chooseSource = !existing || detection?.state === "missing";
+  document.querySelector("#vault-source-picker").hidden = !chooseSource;
+  if (!chooseSource) vaultSource.value = "inventory";
+  inventoryVaultStatus.hidden = !existing;
+  inventoryVaultStatus.textContent = detection?.message
+    || (inventoryVaultRequest() ? "Checking the selected Ansible inventory…" : "Select an Ansible repository and commit to find its Vault.");
+  const deviceOption = vaultSource.querySelector('option[value="device"]');
+  deviceOption.hidden = deviceOption.disabled = existing;
+  if (existing && vaultSource.value === "device") vaultSource.value = "inventory";
+
+  for (const source of ["github", "device", "runner"]) {
+    const section = form.querySelector(`[data-vault-${source}]`);
+    const selected = vaultSource.value === source;
+    section.hidden = !selected;
+    for (const input of section.querySelectorAll("input")) {
+      input.disabled = !selected;
+      input.required = selected;
+    }
+  }
+  if (vaultSource.value !== "device") vaultDeviceFile.value = "";
+}
+
+function discoverInventoryVault({retry = false} = {}) {
+  clearTimeout(inventoryLookupTimer);
+  const request = inventoryVaultRequest();
+  if (!request) return Promise.resolve(undefined);
+  const prior = currentInventoryDetection();
+  if (prior && !(retry && prior.state === "error")) return prior.promise;
+
+  const detection = {key: JSON.stringify(request), state: "checking"};
+  inventoryDetection = detection;
+  updateVaultSourceFields();
+  detection.promise = (async () => {
+    try {
+      const result = await (await post("/onboarding/inventory-vault", request)).json();
+      detection.state = result.path ? "found" : "missing";
+      detection.path = result.path;
+      detection.runner = result.runner === true;
+      detection.message = result.path ? `Found encrypted Vault · ${result.path}`
+        : "No encrypted Vault was found in this inventory. Choose another Vault source below.";
+    } catch (error) {
+      detection.state = "error";
+      detection.message = error.message;
+    }
+    if (currentInventoryDetection() === detection) {
+      updateVaultSourceFields();
+      updateSetupSummary();
+      document.dispatchEvent(new Event("infrapilot:inventory-vault"));
+    }
+    return detection;
+  })();
+  return detection.promise;
+}
+
+function scheduleInventoryVaultLookup() {
+  updateVaultSourceFields();
+  clearTimeout(inventoryLookupTimer);
+  if (inventoryVaultRequest() && !currentInventoryDetection()) {
+    inventoryLookupTimer = setTimeout(() => discoverInventoryVault(), 300);
+  }
+}
+
+async function readEncryptedVaultFile() {
+  const file = vaultDeviceFile.files[0];
+  if (!file || !/\.ya?ml$/i.test(file.name) || file.size > 1024 * 1024) {
+    throw new Error("Choose an encrypted .yml or .yaml file of up to 1 MiB.");
+  }
+  const bytes = new Uint8Array(await file.arrayBuffer());
+  const prefix = new TextDecoder().decode(bytes.subarray(0, 256)).split("\n")[0].trimEnd();
+  if (!/^\$ANSIBLE_VAULT;1\.[12];AES256(?:;[^;]+)?$/.test(prefix)) {
+    throw new Error("The selected file must be encrypted with Ansible Vault.");
+  }
+  let binary = "";
+  for (let start = 0; start < bytes.length; start += 16384) {
+    binary += String.fromCharCode(...bytes.subarray(start, start + 16384));
+  }
+  return btoa(binary);
+}
+
+vaultSource.addEventListener("change", updateVaultSourceFields);
+form.addEventListener("change", event => {
+  if (event.target.name !== "ansible_mode") return;
+  inventoryDetection = undefined;
+  if (ansibleMode.value === "existing") vaultSource.value = "inventory";
+  else form.elements.jenkins_agent_label.value = "build-agent";
+  scheduleInventoryVaultLookup();
+  updateSetupSummary();
+});
+form.addEventListener("input", event => {
+  if (["ansible_repository", "ansible_commit", "ansible_directory"].includes(event.target.name)) {
+    scheduleInventoryVaultLookup();
+  }
+});
+form.addEventListener("change", event => {
+  if (["ansible_repository", "ansible_commit", "ansible_directory"].includes(event.target.name)) {
+    scheduleInventoryVaultLookup();
+  }
+});
+document.addEventListener("infrapilot:github-changed", scheduleInventoryVaultLookup);
+document.addEventListener("infrapilot:github-verified", scheduleInventoryVaultLookup);
+document.addEventListener("infrapilot:setup-step", scheduleInventoryVaultLookup);
+updateVaultSourceFields();
+
 function readSettings() {
   for (const input of form.querySelectorAll("input:not([type=file])")) {
     input.value = input.value.trim();
@@ -270,6 +407,7 @@ function readSettings() {
   const {
     artifact_mode, artifact_url, artifact_user, terraform_mode, ansible_mode, github_owner, github_visibility,
     validation_target, key_source, manual_key_pair, ami_mode, pipeline_mode,
+    vault_source_mode, vault_github_repository, vault_github_commit, vault_github_path,
     github_connection_name, github_source_owner, aws_profile,
     eks_node_minimum, eks_node_desired, eks_node_maximum,
     terraform_repository, terraform_commit, terraform_directory,
@@ -313,7 +451,9 @@ function readSettings() {
     delete settings[manualField];
   }
   settings.duration = Number(settings.duration);
-  if (!settings.vault_file) delete settings.vault_file;
+  const githubVault = readGitHubVault();
+  if (githubVault) settings.github_vault = githubVault;
+  if (vaultSource.value !== "runner") delete settings.vault_file;
   if (verifiedConnection) settings.github_connection = verifiedConnection;
   for (const name of Object.keys(settings)) {
     if (name.startsWith("release_") || name.startsWith("reuse_")) delete settings[name];
@@ -408,15 +548,21 @@ async function loadPreviewSettings({refresh = false} = {}) {
       }
       if (script.image_repository) fields.dockerhub_repository.value = script.image_repository;
     } else if (role?.agent_labels) {
-      const preferred = role.agent_labels.includes("build-agent") ? "build-agent"
-        : role.agent_labels.includes("docker") ? "docker" : null;
-      if (preferred) fields.jenkins_agent_label.value = preferred;
+      const label = fields.jenkins_agent_label;
+      if (!role.agent_labels.includes(label.value)) {
+        const options = role.agent_labels;
+        const preferred = options.includes("build-agent") ? "build-agent" : options.length === 1 ? options[0] : "";
+        label.value = preferred;
+        if (!preferred) document.querySelector("#advanced-jenkins-targets").open = true;
+      }
     }
     detectedVaultVariables = role?.vault_variables ?? [];
     verifiedJenkinsSource = key;
     fields.dockerhub_repository.dispatchEvent(new Event("input", {bubbles: true}));
     updatePipelineFields();
-    jenkinsSourceStatus.textContent = "Source settings loaded. Review the preview job and validate setup before publishing.";
+    jenkinsSourceStatus.textContent = role && !pipeline && !fields.jenkins_agent_label.value
+      ? "Choose the Jenkins build agent label in Advanced Jenkins settings."
+      : "Source settings loaded. Review the preview job and validate setup before publishing.";
   } catch (error) {
     if (revision === jenkinsSourceRevision) jenkinsSourceStatus.textContent = error.message;
   } finally {
@@ -820,7 +966,9 @@ form.addEventListener("submit", async (event) => {
   status.textContent = "Generating bundle…";
   try {
     if (!settings.github_connection && savedConnection) settings.github_connection = savedConnection;
-    const response = await post("/onboarding/bundle", settings);
+    const response = vaultSource.value === "device"
+      ? await post("/onboarding/private-vault-bundle", {settings, encrypted_vault: await readEncryptedVaultFile()})
+      : await post("/onboarding/bundle", settings);
 
     const download = document.createElement("a");
     download.href = URL.createObjectURL(await response.blob());
@@ -1076,6 +1224,7 @@ function defaultPreviewJobName() {
 
 function updateSetupSummary() {
   const fields = form.elements;
+  const vault = readGitHubVault();
   const entries = [
     ["Project", fields.name.value || "—"],
     ["Repository", fields.repository.value || "—"],
@@ -1089,7 +1238,11 @@ function updateSetupSummary() {
       : fields.generated_pipeline_path.value],
     ["Jenkins agent", (pipelineMode.value === "generate" ? fields.jenkins_agent_label.value
       : ansibleMode.value === "generate" ? fields.reuse_agent_label.value : "From existing Jenkinsfile") || "—"],
-    ["Encrypted Ansible Vault", fields.vault_file.value.trim() || "Vault in the Ansible checkout"],
+    ["Encrypted Ansible Vault", vault
+      ? `${vault.repository || "Private GitHub repository"} @ ${vault.commit || "Select a commit"} · ${vault.path || "Select a file"}`
+      : vaultSource.value === "device" ? vaultDeviceFile.files[0]?.name || "Choose an encrypted file"
+      : vaultSource.value === "runner" ? fields.vault_file.value.trim() || "Enter the runner path"
+      : currentInventoryDetection()?.path || "Vault in the Ansible checkout"],
     ["Maven publishing", pipelineMode.value === "existing" ? "Defined by the existing Jenkinsfile"
       : artifactMode.value === "artifactory" ? "JFrog Artifactory" : "Skipped"],
     ["GitHub changes", githubChanges()],
@@ -1237,7 +1390,8 @@ const draftFields = [
   "host_type_manual", "build_agent_type_manual", "ops_type_manual", "eks_node_type_manual",
   "dockerhub_repository", "dockerhub_username", "artifact_mode", "artifact_url", "artifact_user",
   "sonar_project", "sonar_organization", "snyk_organization", "snyk_project", "validation_target", "github_owner", "github_visibility",
-  "github_source_owner", "vault_file", "generated_pipeline_path", "jenkins_agent_label",
+  "github_source_owner", "vault_file", "vault_source_mode", "vault_github_repository", "vault_github_commit",
+  "vault_github_path", "generated_pipeline_path", "jenkins_agent_label",
   "jenkins_admin_username", "jenkins_admin_password_variable", "jenkins_admin_api_variable",
   ...[...form.querySelectorAll("[name^=release_], [name^=reuse_]")].map(control => control.name),
 ];
@@ -1279,6 +1433,8 @@ function restoreDraft() {
     updateKeySource();
     updateReleaseFields();
     updateSourceFields();
+    if (vaultSource.value === "runner" && !form.elements.vault_file.value.trim()) vaultSource.value = "inventory";
+    updateVaultSourceFields();
     draftStatus.textContent = "Local draft restored";
     clearDraft.hidden = false;
   } catch {

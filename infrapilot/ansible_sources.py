@@ -67,7 +67,11 @@ def pinned_checkout(source, *, working_tree=False):
 
 def onboarding_ansible_checkout(source, *, project, repository, environment):
     if source is not None:
-        return pinned_checkout(source, working_tree=True) / source.directory
+        checkout = pinned_checkout(source, working_tree=True).resolve()
+        directory = (checkout / source.directory).resolve()
+        if not directory.is_relative_to(checkout):
+            raise ValueError("The selected Ansible root must stay inside the pinned checkout.")
+        return directory
 
     configured = os.environ.get("INFRAPILOT_BOOTSTRAP_ANSIBLE_REPO")
     if configured:

@@ -678,6 +678,31 @@ verifies them before Terraform applies. The source checkout stays local
 and the working copy is removed on exit. Direct `bootstrap-configure`
 also accepts `--project-config`.
 
+When using **Generate Ansible**, choose **Choose encrypted file from this
+device** to select a Vault-encrypted YAML file and test it in the password
+dialog. On **Review**, use **Download bundle** to get your private
+`private/vault.yml` alongside `project.json`. Keep the extracted files
+together on the bootstrap runner and pass `--project-config ./project.json`
+to bootstrap. Publishing Terraform, Ansible, or the Jenkinsfile to GitHub
+does not attach this file. With **Use existing Ansible**, InfraPilot checks
+`inventory/group_vars/all` under the selected root and pinned commit. It
+uses `vault.yml`, `vault.yaml`, or a single encrypted YAML file there.
+If the pinned repository has no Vault, it also checks the matching
+checkout on the runner before offering another source. **Test Vault access**
+uses the discovered file and your one-time password or the runner's
+protected password file.
+
+To keep the encrypted file in a separate repository, choose **Private GitHub
+repository** under **Platform → Ansible Vault access**. Enter the repository
+as `owner/name`, its full commit SHA, and the repository-relative YAML file
+path. InfraPilot uses the verified GitHub connection from **Application**.
+The bundle records the pinned reference in `project.json`. The bootstrap
+runner needs the same verified GitHub identity with read access and the
+protected Vault password file. A Windows UI fetches the encrypted file
+with its GitHub connection and passes the encrypted bytes to WSL for the
+one-time test. At bootstrap the runner fetches and verifies the same pinned
+file and stages it in the temporary Ansible inventory.
+
 When the path is blank, InfraPilot finds `inventory/group_vars/all/vault.yml`
 in the selected checkout. For
 generated Ansible, extract its bundle in the runner's home or Downloads

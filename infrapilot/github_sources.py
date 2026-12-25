@@ -1,12 +1,15 @@
 """Read GitHub repository, branch, and file choices for project setup."""
 
+import base64
 import re
+from urllib.parse import quote
 from pathlib import PurePosixPath
 from typing import Literal
 
 from pydantic import BaseModel, ConfigDict, Field, model_validator
 
 from infrapilot.ansible_sources import BOOTSTRAP_PLAYBOOK, PLAYBOOK_PATH
+from infrapilot.bootstrap_vault import MAX_VAULT_BASE64, validate_encrypted_vault
 from infrapilot.github_connections import GitHubLogin, GitHubSelection
 from infrapilot.github_onboarding import get_from_github, request_github
 from infrapilot.onboarding import GITHUB_REPOSITORY, PIPELINE_FILE
@@ -18,7 +21,7 @@ class SourceChoicesRequest(BaseModel):
     model_config = ConfigDict(extra="forbid", strict=True, str_strip_whitespace=True)
 
     action: Literal["repositories", "branches", "paths"]
-    component: Literal["application", "terraform", "ansible", "jenkins"]
+    component: Literal["application", "terraform", "ansible", "jenkins", "vault"]
     repository: str | None = Field(default=None, max_length=181, pattern=GITHUB_REPOSITORY)
     commit: str | None = Field(default=None, pattern=COMMIT)
     page: int = Field(default=1, ge=1, le=100)
@@ -95,11 +98,47 @@ def source_paths(component, files):
     return {"roots": roots}
 
 
+def vault_paths(request, files, get):
+    candidates = sorted(
+        (path for path in files if len(path) <= 180 and re.fullmatch(PIPELINE_FILE, path)
+         and PurePosixPath(path).suffix in {".yml", ".yaml"}),
+        key=lambda path: ("vault" not in PurePosixPath(path).stem.lower(), path),
+    )
+    limit = 20
+    partial = len(candidates) > limit
+    paths = []
+    for path in candidates[:limit]:
+        response = get(f"repos/{request.repository}/contents/{quote(path)}?ref={request.commit}")
+        data = response.data
+        if (response.status != 200 or data.get("type") != "file" or data.get("encoding") != "base64"
+                or not isinstance(data.get("content"), str)):
+            partial = True
+            continue
+        encoded = "".join(data["content"].split())
+        if len(encoded) > MAX_VAULT_BASE64:
+            continue
+        try:
+            validate_encrypted_vault(base64.b64decode(encoded, validate=True))
+        except ValueError:
+            continue
+        paths.append(path)
+    return {"paths": sorted(paths), "partial": partial}
+
+
 def discover_sources(request, *, get=get_from_github, get_list=request_github):
+    if request.component == "vault" and request.action != "repositories":
+        metadata = require_metadata(get(f"repos/{request.repository}"), dict, "the selected Vault repository")
+        if metadata.get("private") is not True:
+            raise ValueError("Select a private GitHub repository for the Vault file.")
     if request.action == "paths":
-        return source_paths(request.component, repository_tree(request, get))
+        files = repository_tree(request, get)
+        if request.component == "vault":
+            return vault_paths(request, files, get)
+        return source_paths(request.component, files)
     if request.action == "repositories":
         endpoint = "user/repos?sort=full_name&direction=asc&"
+        if request.component == "vault":
+            endpoint += "visibility=private&"
     else:
         endpoint = f"repos/{request.repository}/branches?"
     entries = require_metadata(
@@ -108,6 +147,7 @@ def discover_sources(request, *, get=get_from_github, get_list=request_github):
     if request.action == "repositories":
         matches = [
             entry for entry in entries if re.fullmatch(GITHUB_REPOSITORY, entry.get("full_name", ""))
+            and (request.component != "vault" or entry.get("private") is True)
             and (request.owner is None or entry["full_name"].split("/", 1)[0].lower() == request.owner.lower())
         ]
         hints = {"terraform": ("terraform", "infra", "iac"), "ansible": ("ansible", "playbook")}

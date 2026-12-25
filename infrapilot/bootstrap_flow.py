@@ -13,7 +13,7 @@ from infrapilot.ansible_sources import BOOTSTRAP_PLAYBOOK, ansible_checkout
 from infrapilot.bootstrap_configure import check_jenkins_ready, run_playbook
 from infrapilot.bootstrap_inventory import render_inventory_vars
 from infrapilot.bootstrap_vault import (
-    VAULT_EXAMPLE_PATH, VAULT_PATH, project_vault_config, runner_password_file,
+    VAULT_EXAMPLE_PATH, inventory_vault, project_vault_config, runner_password_file,
     stage_bootstrap_vault, verify_bootstrap_vault,
 )
 from infrapilot.jenkins import jenkins_settings
@@ -132,7 +132,8 @@ def apply_plan(run_dir, approved_sha256, *, ssh_key_file=None, vault_password_fi
         if state.get("jenkins_job", job_url) != job_url:
             raise ValueError("The configured Jenkins job has changed since this bootstrap started.")
         if stage in {"planned", "terraform_applied"}:
-            vault_password_file = vault_password_file or runner_password_file(required=bool(state.get("vault_file") or state.get("vault_variables")))
+            configured_vault = any(state.get(key) for key in ("vault_file", "github_vault", "vault_variables"))
+            vault_password_file = vault_password_file or runner_password_file(required=configured_vault)
             if shutil.which("ansible-playbook") is None:
                 raise ValueError("Install ansible-playbook on the bootstrap runner.")
             for path in (ssh_key_file, vault_password_file):
@@ -140,12 +141,12 @@ def apply_plan(run_dir, approved_sha256, *, ssh_key_file=None, vault_password_fi
                     raise ValueError(f"Required configuration file is missing: {path}")
             if preview_job:
                 checkout = temporary.enter_context(stage_preview_job(checkout, preview_job))
-            if state.get("vault_file") or state.get("vault_variables"):
+            if configured_vault:
                 checkout = temporary.enter_context(stage_bootstrap_vault(
                     checkout, vault_password_file, vault_file=state.get("vault_file"),
-                    vault_variables=state.get("vault_variables", ()),
+                    github_vault=state.get("github_vault"), vault_variables=state.get("vault_variables", ()),
                 ))
-            elif (checkout / VAULT_PATH).exists() or (checkout / VAULT_EXAMPLE_PATH).is_file():
+            elif inventory_vault(checkout) is not None or (checkout / VAULT_EXAMPLE_PATH).is_file():
                 verify_bootstrap_vault(checkout, vault_password_file)
 
         if stage == "planned":

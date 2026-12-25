@@ -12,11 +12,12 @@ from ipaddress import IPv4Network
 from pathlib import Path, PurePosixPath
 from typing import Annotated, Literal
 from urllib.parse import urlsplit
-from zipfile import ZIP_DEFLATED, ZipFile
+from zipfile import ZIP_DEFLATED, ZipFile, ZipInfo
 
 from pydantic import BaseModel, ConfigDict, Field, field_validator, model_validator
 
 from infrapilot.ansible_sources import BOOTSTRAP_PLAYBOOK, PLAYBOOK_PATH
+from infrapilot.bootstrap_vault import BUNDLED_VAULT, validate_encrypted_vault
 from infrapilot.github_connections import GitHubSelection
 from infrapilot.onboarding_aws import AWS_ACCOUNT_ID, STATE_BUCKET_NAME
 from infrapilot.preview_job import DEFAULT_PREVIEW_SCRIPT, PreviewJob
@@ -65,6 +66,22 @@ class ExistingSource(BaseModel):
         default=".", max_length=180,
         pattern=r"^(?:\.|[a-zA-Z0-9_][a-zA-Z0-9_.-]*(?:/[a-zA-Z0-9_][a-zA-Z0-9_.-]*)*)$",
     )
+
+
+class GitHubVault(BaseModel):
+    model_config = ConfigDict(extra="forbid", strict=True, str_strip_whitespace=True)
+
+    repository: str = Field(max_length=181, pattern=GITHUB_REPOSITORY)
+    commit: str = Field(pattern=r"^[0-9a-f]{40}$")
+    path: str = Field(max_length=180, pattern=PIPELINE_FILE)
+    connection: GitHubSelection
+
+    @field_validator("path")
+    @classmethod
+    def yaml_file(cls, value):
+        if not value.endswith((".yml", ".yaml")):
+            raise ValueError("Select a repository-relative encrypted .yml or .yaml file.")
+        return value
 
 
 JENKINS_JOB_PATH = r"^[a-zA-Z0-9_-][a-zA-Z0-9_. -]*(?:/[a-zA-Z0-9_-][a-zA-Z0-9_. -]*)*$"
@@ -168,6 +185,7 @@ class OnboardingRequest(BaseModel):
     release_policy: ReleasePolicy | None = None
     jenkins_bindings: JenkinsBindings | None = None
     vault_file: VaultFilePath | None = None
+    github_vault: GitHubVault | None = None
 
     @field_validator("ssh_public_key")
     @classmethod
@@ -204,6 +222,8 @@ class OnboardingRequest(BaseModel):
             validate_aws_zones(self.region, self.az_a, self.az_b)
             if len(f"{self.name}-{self.environment}") > 25:
                 raise ValueError("Use at most 25 characters for project and environment combined, including the separator.")
+        if self.vault_file and self.github_vault:
+            raise ValueError("Select one Vault source.")
         if self.existing_pipeline_path and (self.artifactory or self.release_policy):
             raise ValueError("Manage release checks and artifact publishing in the existing Jenkins pipeline.")
         if self.dedicated_preview_job and self.existing_pipeline_path is None and self.release_policy is None:
@@ -612,7 +632,11 @@ def render_jenkinsfile(request):
     return pipeline_header + render("pipeline.groovy", values)
 
 
-def bundle(request):
+def bundle(request, *, uploaded_vault=None):
+    if uploaded_vault is not None:
+        if request.existing_ansible is not None or request.vault_file or request.github_vault:
+            raise ValueError("Choose a local Vault file with generated Ansible and no other Vault source.")
+        validate_encrypted_vault(uploaded_vault)
     configured = os.environ.get("INFRAPILOT_ONBOARDING_TEMPLATES")
     if not configured and (request.existing_terraform is None or request.existing_ansible is None):
         raise ValueError("Ask the platform operator to configure the onboarding template checkouts.")
@@ -621,8 +645,13 @@ def bundle(request):
     terraform, terraform_dir, terraform_checkout = platform_source("terraform", request.existing_terraform)
     ansible, ansible_dir, ansible_checkout = platform_source("ansible", request.existing_ansible)
     files = {}
+    if uploaded_vault is not None:
+        files[BUNDLED_VAULT.as_posix()] = uploaded_vault
+        files[(BUNDLED_VAULT.parent / ".gitignore").as_posix()] = b"*\n"
     playbook_path = (request.existing_ansible.playbook if request.existing_ansible else None) or BOOTSTRAP_PLAYBOOK
-    vault_arg = " --project-config ./project.json" if request.vault_file or request.jenkins_admin_username or request.dedicated_preview_job else ""
+    has_vault_config = uploaded_vault is not None or request.vault_file or request.github_vault
+    vault_arg = (" --project-config ./project.json"
+                 if has_vault_config or request.jenkins_admin_username or request.dedicated_preview_job else "")
     playbook_arg = f' --ansible-playbook "{playbook_path}"' if playbook_path != BOOTSTRAP_PLAYBOOK else ""
     used_templates = {}
     if request.existing_terraform is None:
@@ -656,6 +685,8 @@ def bundle(request):
         "artifactory": request.artifactory.model_dump() if request.artifactory else None,
         **({"preview_job": request.preview_job.model_dump(exclude_none=True)} if request.preview_job else {}),
         **({"vault_file": request.vault_file} if request.vault_file else {}),
+        **({"github_vault": request.github_vault.model_dump()} if request.github_vault else {}),
+        **({"bundled_vault": True} if uploaded_vault is not None else {}),
         **({"jenkins_vault_variables": request.vault_variables} if request.jenkins_admin_username else {}),
         **({
             "jenkins_bindings": {name: binding.model_dump()
@@ -738,10 +769,23 @@ After the worker starts, submit the approved app commit using:
 {artifact_instructions}""".encode()
     if release_instructions:
         files["README.md"] += release_instructions.encode()
+    if uploaded_vault is not None:
+        files["README.md"] += (
+            b"\n## Private Vault file\n\n"
+            b"Keep private/vault.yml next to project.json in the extracted bundle. "
+            b"Extract the bundle on the bootstrap runner and use its protected password file. "
+            b"Keep the private directory out of any repository.\n"
+        )
     output = io.BytesIO()
     with ZipFile(output, "w", compression=ZIP_DEFLATED) as archive:
         for path, data in sorted(files.items()):
-            archive.writestr(path, data)
+            if path == BUNDLED_VAULT.as_posix():
+                entry = ZipInfo(path)
+                entry.create_system = 3
+                entry.external_attr = 0o100600 << 16
+                archive.writestr(entry, data, compress_type=ZIP_DEFLATED)
+            else:
+                archive.writestr(path, data)
     return output.getvalue()
 
 

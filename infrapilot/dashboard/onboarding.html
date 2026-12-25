@@ -5,9 +5,9 @@
   <meta name="viewport" content="width=device-width, initial-scale=1">
   <title>Set up a project · InfraPilot</title>
   <link rel="stylesheet" href="/dashboard/assets/dashboard.css?v=jenkins-compatibility-1">
-  <script defer src="/dashboard/assets/onboarding.js?v=preview-job-1"></script>
-  <script defer src="/dashboard/assets/source-picker.js?v=preview-job-1"></script>
-  <script defer src="/dashboard/assets/bootstrap-secrets.js?v=preview-job-1"></script>
+  <script defer src="/dashboard/assets/onboarding.js?v=inventory-vault-1"></script>
+  <script defer src="/dashboard/assets/source-picker.js?v=vault-branch-path-1"></script>
+  <script defer src="/dashboard/assets/bootstrap-secrets.js?v=inventory-vault-1"></script>
 </head>
 <body class="app-shell onboarding-shell">
   <aside class="app-sidebar" aria-label="Main navigation">
@@ -274,8 +274,57 @@
                 </div>
                 <button class="button secondary" type="button" data-open-secrets>Test Vault access</button>
               </div>
-              <div class="vault-file-field">
-                <label for="vault_file">External encrypted Vault file <span class="vault-optional">(optional)</span></label>
+              <p class="field-help" id="inventory-vault-status" role="status" hidden></p>
+              <div class="vault-file-field" id="vault-source-picker">
+                <label for="vault_source_mode">Vault source</label>
+                <select id="vault_source_mode" name="vault_source_mode">
+                  <option value="inventory">Use Vault from Ansible inventory</option>
+                  <option value="device">Choose encrypted file from this device</option>
+                  <option value="github">Private GitHub repository</option>
+                  <option value="runner">File on the bootstrap runner</option>
+                </select>
+              </div>
+              <div class="vault-file-field" data-vault-github hidden>
+                <div class="wizard-fields wizard-fields-two">
+                  <div>
+                    <label for="vault_github_repository">Vault repository</label>
+                    <input id="vault_github_repository" name="vault_github_repository" list="vault-repositories"
+                           placeholder="company/ansible-vaults" maxlength="181" autocomplete="off" spellcheck="false" disabled>
+                  </div>
+                  <label for="vault_github_commit">Pinned commit SHA
+                    <input id="vault_github_commit" name="vault_github_commit"
+                           pattern="[A-Fa-f0-9]{40}" maxlength="40" disabled>
+                  </label>
+                  <div>
+                    <label for="vault_github_path">Encrypted file path in the repository</label>
+                    <input id="vault_github_path" name="vault_github_path" list="vault-files"
+                           placeholder="vaults/jenkins.yml" maxlength="180" autocomplete="off" spellcheck="false" disabled>
+                  </div>
+                </div>
+                <div class="picker" data-source-picker="vault">
+                  <div class="inline-actions">
+                    <button class="button subtle" type="button" data-picker-action="repositories">Load repositories</button>
+                    <button class="button subtle" type="button" data-picker-action="branches">Load branches</button>
+                    <button class="button subtle" type="button" data-picker-action="paths">Find encrypted Vault files</button>
+                  </div>
+                  <div class="wizard-fields wizard-fields-two">
+                    <label hidden>Vault branch
+                      <select data-picker-branch></select>
+                    </label>
+                  </div>
+                  <p class="field-help" role="status" data-picker-status></p>
+                  <datalist id="vault-repositories"></datalist>
+                  <datalist id="vault-files"></datalist>
+                </div>
+                <p class="field-help">InfraPilot uses the verified GitHub connection from Application. The Linux or WSL bootstrap runner also needs read access through that connection and its protected Vault password file.</p>
+              </div>
+              <div class="vault-file-field" data-vault-device hidden>
+                <label for="vault_device_file">Encrypted Vault file</label>
+                <input type="file" id="vault_device_file" accept=".yml,.yaml" aria-describedby="vault-device-help" disabled>
+                <p class="field-help" id="vault-device-help">This file goes into the private bootstrap download. Use Download bundle in Review and extract it on the bootstrap runner.</p>
+              </div>
+              <div class="vault-file-field" data-vault-runner hidden>
+                <label for="vault_file">Encrypted Vault path on the runner</label>
                 <input id="vault_file" name="vault_file" placeholder="/home/operator/secrets/jenkins-vault.yml"
                 maxlength="1024" autocomplete="off" aria-describedby="vault-path-help">
                 <p class="field-help" id="vault-path-help">Enter an absolute Linux or WSL path to use a different encrypted file.</p>
@@ -320,14 +369,14 @@
               </div>
             <fieldset class="delivery-mapping" id="jenkins-generated-targets">
               <legend class="setup-visually-hidden">Generated Jenkinsfile target</legend>
-              <details class="advanced-settings">
-                <summary><strong>Jenkinsfile path and build agent</strong><span class="ui-chevron" aria-hidden="true"></span></summary>
+              <details class="advanced-settings" id="advanced-jenkins-targets">
+                <summary><strong>Advanced Jenkins settings</strong><span class="ui-chevron" aria-hidden="true"></span></summary>
                 <div class="advanced-body">
                   <div class="wizard-fields wizard-fields-two">
                     <div><label for="generated_pipeline_path">Preview Jenkinsfile path</label><input id="generated_pipeline_path" name="generated_pipeline_path" value="Jenkinsfile.infrapilot" maxlength="180" required></div>
                     <div><label for="jenkins_agent_label">Jenkins build agent label</label><input id="jenkins_agent_label" name="jenkins_agent_label" value="build-agent" maxlength="80" required></div>
                   </div>
-                  <p class="field-help">Use an unused path in the app repository. The bundle, draft pull request and preview job use this same path.</p>
+                  <p class="field-help">The default path is Jenkinsfile.infrapilot and the default agent label is build-agent. Change these only if your project needs an override.</p>
                 </div>
               </details>
             </fieldset>

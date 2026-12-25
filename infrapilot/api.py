@@ -14,14 +14,15 @@ from psycopg.types.json import Jsonb
 from pydantic import BaseModel, ConfigDict, Field, SecretStr
 
 from infrapilot import catalog
-from infrapilot.bootstrap_vault import VAULT_VARIABLE
+from infrapilot.ansible_sources import MissingCheckout
+from infrapilot.bootstrap_vault import MAX_VAULT_BASE64, VAULT_VARIABLE, decode_uploaded_vault, pinned_inventory_vault
 from infrapilot.db import connect
 from infrapilot.github_connections import ConnectionName, GitHubSelection, public_connections
 from infrapilot.github_sources import SourceChoicesRequest, discover_sources
 from infrapilot.github_onboarding import GitHubReviewRequest, app_file, check_existing_pipeline, get_from_github, read_release_settings, review, use_connection
 from infrapilot.github_publish import ConfirmedPublish, PublishRequest, prepare, publish
 from infrapilot.onboarding import (
-    AWS_REGION, AWS_ZONE, GITHUB_REPOSITORY, JENKINS_JOB_PATH, SLUG, ExistingSource, ExistingPipelinePath, OnboardingRequest, VaultFilePath, bundle, render_jenkinsfile, validate_aws_zones,
+    AWS_REGION, AWS_ZONE, GITHUB_REPOSITORY, JENKINS_JOB_PATH, SLUG, ExistingSource, ExistingPipelinePath, GitHubVault, OnboardingRequest, VaultFilePath, bundle, render_jenkinsfile, validate_aws_zones,
 )
 from infrapilot.onboarding_aws import (
     AWS_PROFILE_NAME, STATE_BUCKET_NAME, ami_options, aws_profiles, enabled_regions,
@@ -30,7 +31,7 @@ from infrapilot.onboarding_aws import (
 from infrapilot.jenkins_compatibility import ansible_contract, ansible_job_path_patch, existing_pipeline_contract, job_script_path
 from infrapilot.preview_access import NO_CACHE, read_preview
 from infrapilot.setup_validation import discover_jenkins_jobs, validate_setup
-from infrapilot.vault_wsl import check_vault_on_runner
+from infrapilot.vault_wsl import check_vault_on_runner, discover_inventory_on_runner
 
 app = FastAPI(title="InfraPilot")
 DASHBOARD = Path(__file__).parent / "dashboard"
@@ -94,6 +95,38 @@ def validate_onboarding_origin(request: Request):
         raise HTTPException(403, "Open onboarding from the local InfraPilot host.")
 
 
+class InventoryVaultCheck(BaseModel):
+    model_config = ConfigDict(extra="forbid", strict=True)
+
+    existing_ansible: ExistingSource
+    github_connection: GitHubSelection | None = None
+
+
+@app.post("/onboarding/inventory-vault")
+def onboarding_inventory_vault(settings: InventoryVaultCheck, request: Request, response: Response):
+    validate_onboarding_origin(request)
+    response.headers["Cache-Control"] = "no-store"
+    remote_error = None
+    if settings.github_connection is not None:
+        try:
+            found = pinned_inventory_vault(settings.existing_ansible, settings.github_connection)
+            if found is not None:
+                return {"path": found[0].as_posix()}
+        except ValueError as error:
+            remote_error = error
+    try:
+        path = discover_inventory_on_runner(settings.existing_ansible)
+    except MissingCheckout as error:
+        if settings.github_connection is None:
+            raise HTTPException(422, str(error)) from error
+        path = None
+    except (OSError, ValueError) as error:
+        raise HTTPException(422, str(error)) from error
+    if path is None and remote_error is not None:
+        raise HTTPException(422, str(remote_error))
+    return {"path": path, "runner": path is not None}
+
+
 class BootstrapVaultCheck(BaseModel):
     model_config = ConfigDict(extra="forbid", strict=True)
 
@@ -102,7 +135,10 @@ class BootstrapVaultCheck(BaseModel):
     repository: str | None = Field(default=None, max_length=181, pattern=GITHUB_REPOSITORY)
     environment: str | None = Field(default=None, max_length=20, pattern=SLUG)
     existing_ansible: ExistingSource | None = None
+    github_connection: GitHubSelection | None = None
     vault_file: VaultFilePath | None = None
+    github_vault: GitHubVault | None = None
+    encrypted_vault: SecretStr | None = Field(default=None, min_length=1, max_length=MAX_VAULT_BASE64)
     variables: list[Annotated[str, Field(max_length=100, pattern=VAULT_VARIABLE)]] = Field(default_factory=list, max_length=20)
 
 
@@ -110,13 +146,24 @@ class BootstrapVaultCheck(BaseModel):
 def onboarding_check_vault(settings: BootstrapVaultCheck, request: Request, response: Response):
     validate_onboarding_origin(request)
     try:
-        if not settings.vault_file and settings.existing_ansible is None and not (settings.project and settings.repository and settings.environment):
+        sources = (settings.vault_file, settings.github_vault, settings.encrypted_vault)
+        if sum(source is not None for source in sources) > 1:
+            raise ValueError("Select one Vault source.")
+        if (not any(sources) and settings.existing_ansible is None
+                and not (settings.project and settings.repository and settings.environment)):
             raise ValueError("Fill in the project name, repository and environment above to locate generated Ansible.")
+        uploaded_vault = (decode_uploaded_vault(settings.encrypted_vault.get_secret_value())
+                          if settings.encrypted_vault is not None else None)
+        if not any(sources) and settings.existing_ansible is not None and settings.github_connection is not None:
+            found = pinned_inventory_vault(settings.existing_ansible, settings.github_connection)
+            if found is not None:
+                uploaded_vault = found[1]
         check_vault_on_runner(
             settings.existing_ansible, project=settings.project, repository=settings.repository,
             environment=settings.environment,
             password=settings.password.get_secret_value() if settings.password is not None else None,
-            vault_file=settings.vault_file, variables=settings.variables,
+            vault_file=settings.vault_file, github_vault=settings.github_vault,
+            variables=settings.variables, uploaded_vault=uploaded_vault,
         )
     except ValueError as error:
         raise HTTPException(422, str(error)) from error
@@ -403,6 +450,28 @@ def onboarding_bundle(request: OnboardingRequest, http_request: Request):
         content = bundle(request)
     except ValueError as error:
         raise HTTPException(503, str(error)) from error
+    return bundle_download(request, content)
+
+
+class PrivateVaultBundle(BaseModel):
+    model_config = ConfigDict(extra="forbid", strict=True)
+
+    settings: OnboardingRequest
+    encrypted_vault: SecretStr = Field(min_length=1, max_length=MAX_VAULT_BASE64)
+
+
+@app.post("/onboarding/private-vault-bundle")
+def onboarding_private_vault_bundle(request: PrivateVaultBundle, http_request: Request):
+    validate_onboarding_origin(http_request)
+    try:
+        encrypted = decode_uploaded_vault(request.encrypted_vault.get_secret_value())
+        content = bundle(request.settings, uploaded_vault=encrypted)
+    except ValueError as error:
+        raise HTTPException(422, str(error)) from error
+    return bundle_download(request.settings, content)
+
+
+def bundle_download(request, content):
     filename = f"{request.name}-{request.environment}-onboarding.zip"
     return Response(content, media_type="application/zip", headers={
         "Content-Disposition": f'attachment; filename="{filename}"',

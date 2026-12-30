@@ -15,10 +15,14 @@ CHECKS = (
 )
 
 
+NAMESPACE = r"[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?"
+KUBECONFIG_CONTEXT = r"[^\x00-\x1f\x7f-][^\x00-\x1f\x7f]*"
+
+
 def validate_target(context, namespace):
-    if not context.strip() or context.startswith("-"):
+    if not context.strip() or not re.fullmatch(KUBECONFIG_CONTEXT, context):
         raise ValueError("Provide an explicit kubeconfig context.")
-    if not re.fullmatch(r"[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?", namespace):
+    if not re.fullmatch(NAMESPACE, namespace):
         raise ValueError("Provide a Kubernetes namespace name of at most 63 characters.")
 
 

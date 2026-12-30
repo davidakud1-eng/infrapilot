@@ -5,7 +5,7 @@ import unittest
 from pathlib import Path
 from unittest.mock import patch
 
-from infrapilot.bootstrap_configure import check_jenkins_ready, configure_from_output
+from infrapilot.bootstrap_configure import MANAGED_HOST_PREFLIGHT, check_jenkins_ready, configure_from_output, run_playbook
 
 FIXTURE = Path(__file__).resolve().parents[1] / "examples" / "bootstrap" / "terraform-output.json"
 SETTINGS = ("https://jenkins.example.test", "https://jenkins.example.test/job/preview", "test-auth")
@@ -20,6 +20,30 @@ class ConfigureBootstrapTest(unittest.TestCase):
             path = self.checkout / name
             path.parent.mkdir(parents=True, exist_ok=True)
             path.touch()
+
+    def test_managed_host_check_runs_first_with_the_same_inventory_and_ssh_settings(self):
+        key = self.checkout / "runner-key"
+        password = self.checkout / "vault-password"
+        key.touch()
+        password.touch()
+        with patch("infrapilot.bootstrap_configure.subprocess.run") as run:
+            run_playbook(FIXTURE, self.checkout, execute=True, require_eks=True, check_managed_hosts=True,
+                         ssh_key_file=key, vault_password_file=password)
+        first, second = run.call_args_list
+        self.assertEqual(first.args[0][3], str(MANAGED_HOST_PREFLIGHT))
+        self.assertEqual(second.args[0][3], "playbooks/site.yml")
+        self.assertEqual(first.args[0][:3], second.args[0][:3])
+        self.assertEqual(first.args[0][4:], second.args[0][4:])
+        self.assertEqual(first.kwargs, second.kwargs)
+        self.assertEqual(first.kwargs["env"]["ANSIBLE_HOST_KEY_CHECKING"], "True")
+
+    def test_host_check_failure_does_not_run_the_configuring_playbook(self):
+        failure = subprocess.CalledProcessError(2, "ansible-playbook")
+        with patch("infrapilot.bootstrap_configure.subprocess.run", side_effect=failure) as run:
+            with self.assertRaisesRegex(ValueError, "Host compatibility check failed"):
+                run_playbook(FIXTURE, self.checkout, execute=True, check_managed_hosts=True)
+        run.assert_called_once()
+        self.assertEqual(run.call_args.args[0][3], str(MANAGED_HOST_PREFLIGHT))
 
     def test_offline_preview_passes_generated_variables_to_existing_inventory(self):
         def check_command(args, **options):
@@ -81,6 +105,25 @@ class ConfigureBootstrapTest(unittest.TestCase):
                 configure_from_output(FIXTURE, self.checkout, execute=True)
             self.assertNotIn("--list-hosts", playbook.call_args.args[0])
             readiness.assert_called_once_with(SETTINGS)
+
+    def test_execution_exports_and_protects_the_generated_token(self):
+        template = self.checkout / "roles/jenkins/templates/infrapilot-token.groovy.j2"
+        template.parent.mkdir(parents=True, exist_ok=True)
+        template.write_text("groovy: []\n", encoding="utf-8")
+        token_file = self.checkout / "jenkins-api-token"
+
+        def run(args, **options):
+            variables = json.loads(Path(args[5][1:]).read_text(encoding="utf-8"))
+            staged = Path(variables["infrapilot_token_destination"])
+            self.assertEqual(staged.parent.parent.resolve(), token_file.resolve().parent)
+            self.assertFalse(token_file.exists())
+            staged.write_text("generated-token\n", encoding="utf-8")
+            staged.chmod(0o600)
+
+        with patch("infrapilot.bootstrap_configure.subprocess.run", side_effect=run):
+            exported = run_playbook(FIXTURE, self.checkout, execute=True, token_output_file=token_file)
+        self.assertEqual(exported, token_file.resolve())
+        self.assertEqual(token_file.stat().st_mode & 0o777, 0o600)
 
     def test_jenkins_requires_enabled_job_and_both_parameters(self):
         with patch("infrapilot.bootstrap_configure.get") as get_metadata:

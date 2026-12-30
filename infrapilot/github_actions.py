@@ -60,11 +60,11 @@ def package_repository(repository):
     return catalog.resolve(catalog.DEFAULT_PROJECT, repository)["image_repository"]
 
 
-def validate_run(run, run_id, repository, revision):
+def validate_run(run, run_id, repository, revision, *, workflow=WORKFLOW):
     attempt = run.get("run_attempt")
     if (
         run.get("id") != run_id or type(attempt) is not int or attempt < 1
-        or run.get("path") != WORKFLOW or run.get("event") != "workflow_dispatch"
+        or run.get("path") != workflow or run.get("event") != "workflow_dispatch"
         or run.get("head_branch") != "main" or run.get("head_sha") != revision
         or (run.get("repository") or {}).get("full_name", "").lower() != repository.lower()
         or (run.get("head_repository") or {}).get("full_name", "").lower() != repository.lower()
@@ -73,13 +73,17 @@ def validate_run(run, run_id, repository, revision):
     return attempt
 
 
-def fetch_report(run_id, archive_path=None, *, metadata=github_json, project=None):
+def fetch_report(run_id, archive_path=None, *, metadata=github_json, project=None, workflow_pin=None):
     if type(run_id) is not int or run_id < 1:
         raise ValueError("Enter a positive GitHub Actions run ID.")
-    repository, revision = approved_workflow()
+    if workflow_pin:
+        repository, revision, workflow = workflow_pin
+    else:
+        repository, revision = approved_workflow()
+        workflow = WORKFLOW
     prefix = f"repos/{repository}/actions"
     run = metadata(f"{prefix}/runs/{run_id}")
-    attempt = validate_run(run, run_id, repository, revision)
+    attempt = validate_run(run, run_id, repository, revision, workflow=workflow)
     if run.get("status") != "completed" or run.get("conclusion") != "success":
         raise ValueError("The GitHub Actions build must complete successfully.")
 

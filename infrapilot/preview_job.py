@@ -15,6 +15,7 @@ DEFAULT_PREVIEW_SCRIPT = "Jenkinsfile.infrapilot"
 JOB_XML = "roles/jenkins/templates/jobs/pipeline-job.xml.j2"
 JOB_TASKS = "roles/jenkins/tasks/jobs.yml"
 JOB_DEFAULTS = "roles/jenkins/defaults/main.yml"
+CASC_JOBS = "roles/jenkins/templates/casc/50-jobs.yaml.j2"
 SCM_TRIGGER = re.compile(
     r"(?s)^[ \t]*<org\.jenkinsci\.plugins\.workflow\.job\.properties\.PipelineTriggersJobProperty>"
     r".*?</org\.jenkinsci\.plugins\.workflow\.job\.properties\.PipelineTriggersJobProperty>\s*\n",
@@ -58,6 +59,8 @@ def read_preview_job(manifest):
     job = PreviewJob.model_validate(raw)
     jenkins = data.get("jenkins") or {}
     ansible = (data.get("platform_sources") or {}).get("ansible") or {}
+    if (data.get("existing_pair") or {}).get("managed_jenkins"):
+        ansible = {}  # The managed job is generated separately from the pinned playbook.
     if (job.repository, job.name, job.script_path, job.ansible_commit) != (
         data.get("repository"), jenkins.get("job"), jenkins.get("pipeline_path"), ansible.get("commit"),
     ):
@@ -70,6 +73,20 @@ def check_preview_job_source(read, job, *, reused):
     existing = defaults.get("jenkins_pipeline_jobs", [])
     if reused and any(row.get("name") == job.name for row in existing):
         raise ValueError(f"Ansible already defines a job named {job.name}. Choose a distinct preview job name.")
+    try:
+        jobs = read(CASC_JOBS)
+    except (KeyError, ValueError):
+        jobs = None
+    if jobs is not None:
+        required = (
+            "pipelineJob('{{ item.name }}')", "{{ item.repository_url }}",
+            "{{ jenkins_pipeline_branch }}", "{{ jenkins_pipeline_credentials_id }}",
+            "{{ item.script_path | default(jenkins_pipeline_script_path) }}",
+            "GIT_COMMIT", "INFRAPILOT_RUN_ID",
+        )
+        if any(value not in jobs for value in required):
+            raise ValueError("The selected Ansible role does not use the supported JCasC pipeline job template.")
+        return None
     template = read(JOB_XML)
     uses_script_path = "{{ jenkins_pipeline_script_path" in template or "default(jenkins_pipeline_script_path)" in template
     if ("{{ item.name }}" not in template or "{{ item.repository_url }}" not in template
@@ -142,6 +159,13 @@ def stage_preview_job(checkout, job):
         yield checkout
         return
     verify_preview_checkout(checkout, job)
+    try:
+        read_checkout_file(checkout, CASC_JOBS)
+    except ValueError:
+        pass
+    else:
+        yield checkout
+        return
     with TemporaryDirectory(prefix="infrapilot-preview-job-") as tmp:
         working = Path(tmp) / "ansible"
         shutil.copytree(checkout, working, symlinks=True, ignore=shutil.ignore_patterns(".git"))

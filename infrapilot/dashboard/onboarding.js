@@ -61,6 +61,101 @@ let savedConnection;
 let connectionRevision = 0;
 const setupNext = document.querySelector("#setup-next");
 let setupStep = 0;
+const setupChoicesPanel = document.querySelector("#setup-choices-heading").closest("[data-setup-panel]");
+const buildProviderChoices = document.querySelector("#build-provider-choices");
+const deploymentTargetChoices = document.querySelector("#deployment-target-choices");
+const reviewStep = setupPanels.length - 1;
+
+function usesExistingPlatform() {
+  return form.elements.setup_path.value === "connect";
+}
+
+function usesExistingPair() {
+  return !usesExistingPlatform() && !usesActionsEksProvision() && !usesKindProvision() && terraformMode.value === "existing" && ansibleMode.value === "existing";
+}
+
+function usesGitHubActions() {
+  return form.elements.build_provider.value === "github-actions";
+}
+
+function usesKindTarget() {
+  return form.elements.deployment_target.value === "kind";
+}
+
+function usesActionsEksProvision() {
+  return form.elements.setup_path.value === "provision" && usesGitHubActions() && !usesKindTarget()
+    && form.elements.deployment_target.value === "eks";
+}
+
+function usesKindProvision() {
+  return form.elements.setup_path.value === "provision" && usesKindTarget();
+}
+
+function updateSetupChoices() {
+  const connecting = usesExistingPlatform();
+  const actionsProvision = usesActionsEksProvision();
+  const kindProvision = usesKindProvision();
+  const dedicatedProvision = actionsProvision || kindProvision;
+  const pair = usesExistingPair();
+  const actions = usesGitHubActions();
+  const kind = usesKindTarget();
+  buildProviderChoices.hidden = buildProviderChoices.disabled = !form.elements.setup_path.value;
+  deploymentTargetChoices.hidden = deploymentTargetChoices.disabled = !form.elements.build_provider.value;
+  for (const branch of form.querySelectorAll("[data-provision-only]")) {
+    branch.hidden = branch.disabled = connecting || dedicatedProvision || (pair && branch.hasAttribute("data-managed-build"));
+  }
+  for (const branch of form.querySelectorAll("[data-connected-only]")) {
+    branch.hidden = branch.disabled = !(connecting || ((pair || kindProvision) && branch.hasAttribute("data-jenkins-connection"))
+      || ((actionsProvision || kindProvision) && branch.hasAttribute("data-actions-connection")))
+      || (branch.hasAttribute("data-jenkins-connection") && actions)
+      || (branch.hasAttribute("data-actions-connection") && !actions);
+  }
+  const chooseWorkflow = actionsProvision || (kindProvision && actions);
+  document.querySelector("#actions-eks-workflow-source").hidden = !chooseWorkflow;
+  form.elements.actions_eks_workflow_mode.disabled = !chooseWorkflow;
+  updateActionsWorkflowHelp();
+  for (const branch of form.querySelectorAll("[data-github-eks-provision]")) {
+    branch.hidden = branch.disabled = !actionsProvision;
+  }
+  for (const branch of form.querySelectorAll("[data-kind-provision]")) {
+    branch.hidden = branch.disabled = !kindProvision;
+  }
+  document.querySelector("#verify-kind-setup").textContent = actions ? "Verify workflow" : "Verify Jenkins job";
+  if (kindProvision && !form.elements.jenkins_kind_name.value) {
+    const suffix = [form.elements.name.value.trim(), form.elements.environment.value.trim()].filter(Boolean).join("-");
+    form.elements.jenkins_kind_name.value = ("preview-" + suffix).slice(0, 40).replace(/-+$/, "");
+  }
+  if (actionsProvision && !form.elements.actions_eks_name.value) {
+    form.elements.actions_eks_name.value = defaultSeparateEksName(form.elements.name.value.trim(),
+                                                                  form.elements.environment.value.trim());
+  }
+  for (const copy of form.querySelectorAll("[data-provision-copy]")) copy.hidden = connecting;
+  for (const copy of form.querySelectorAll("[data-connected-copy]")) copy.hidden = !connecting;
+  const buildPanel = document.querySelector("#delivery-heading").closest("[data-setup-panel]");
+  buildPanel.querySelector("[data-connected-copy]").hidden = !(connecting || pair || dedicatedProvision);
+  buildPanel.querySelector("[data-provision-copy]").hidden = connecting || pair || dedicatedProvision;
+  const vaultPanel = document.querySelector("#managed-vault-section");
+  vaultPanel.hidden = vaultPanel.disabled = pair;
+  for (const id of ["review-vault-test", "managed-validation-copy", "jenkinsfile-preview"]) {
+    document.getElementById(id).hidden = pair;
+  }
+  const publishing = document.querySelector("#managed-publishing");
+  publishing.hidden = publishing.disabled = pair;
+  document.querySelector("#pair-validation-copy").hidden = !pair;
+  if (pair) validationTargetFields.hidden = true;
+  document.querySelector("#eks-context-picker").hidden = kind;
+  document.querySelector("#eks-access-help").hidden = kind;
+  document.querySelector("#eks-access-note").hidden = kind;
+  const arn = document.querySelector("#connection-cluster");
+  arn.parentElement.hidden = arn.disabled = kind;
+  document.querySelector("#connection-target-heading").textContent = kind ? "kind target" : "EKS target";
+  document.querySelector("#connection-context").placeholder = kind ? "kind-infrapilot" : "EKS kubeconfig context";
+}
+
+setupChoicesPanel.addEventListener("change", () => {
+  updateSetupChoices();
+  document.dispatchEvent(new Event("infrapilot:setup-path"));
+});
 const awsRegion = form.elements.region;
 const awsStatus = document.querySelector("#aws-options-status");
 const awsProfile = form.elements.aws_profile;
@@ -145,6 +240,7 @@ const jenkinsSourceInspection = document.querySelector("#jenkins-source-inspecti
 const jenkinsSourceStatus = document.querySelector("#jenkins-source-status");
 const jenkinsInspectButton = document.querySelector("#inspect-jenkins-source");
 let verifiedJenkinsSource = "";
+let jenkinsAgentSource;
 let detectedVaultVariables = [];
 let jenkinsSourceRevision = 0;
 let pendingJenkinsSource = "";
@@ -162,7 +258,9 @@ function updatePipelineFields() {
   const existingAnsible = ansibleMode.value === "existing";
   const generatedTargets = document.querySelector("#jenkins-generated-targets");
   const bootstrapSettings = document.querySelector("#jenkins-bootstrap-settings");
+  document.querySelector("#advanced-jenkins-targets").hidden = reuse && existingAnsible;
   generatedTargets.hidden = generatedTargets.disabled = reuse;
+  updateJenkinsAgentField();
   bootstrapSettings.hidden = bootstrapSettings.disabled = existingAnsible;
   existingPipelineMappings.hidden = existingPipelineMappings.disabled = !reuse || existingAnsible;
   jenkinsSourceInspection.hidden = !reuse && !existingAnsible;
@@ -181,9 +279,40 @@ function updatePipelineFields() {
   updateSetupSummary();
 }
 
+function updateSeparateEksFields() {
+  const section = document.querySelector("#separate-eks-settings");
+  const attached = document.querySelector("#attached-eks-settings");
+  const source = form.elements.eks_source;
+  const existing = terraformMode.value === "existing";
+  const separate = form.querySelector('input[name="eks_source"][value="separate"]');
+  separate.disabled = separate.closest(".source-mode").hidden = !existing;
+  if (!existing && (!source.value || source.value === "separate")) source.value = "terraform";
+  section.hidden = section.disabled = !existing || source.value !== "separate";
+  attached.hidden = attached.disabled = source.value !== "attached";
+  validateSeparateNodeCounts();
+}
+
+function validateSeparateNodeCounts() {
+  const fields = form.elements;
+  const counts = [fields.separate_eks_minimum, fields.separate_eks_desired, fields.separate_eks_maximum]
+    .map(control => control.valueAsNumber);
+  fields.separate_eks_desired.setCustomValidity(counts.every(Number.isInteger) &&
+    !(counts[0] <= counts[1] && counts[1] <= counts[2]) ? "Set node counts in minimum, desired, maximum order." : "");
+}
+
+form.addEventListener("change", event => {
+  if (event.target.name === "eks_source") updateSeparateEksFields();
+});
+
 function updateSourceFields() {
   const useExistingTerraform = terraformMode.value === "existing";
+  const existingAnsibleChoice = document.querySelector("#existing-ansible-choice");
+  if (!useExistingTerraform) ansibleMode.value = "generate";
+  existingAnsibleChoice.hidden = existingAnsibleChoice.querySelector("input").disabled = !useExistingTerraform;
+  document.querySelector("#generated-ansible-help").hidden = useExistingTerraform;
+  updateSeparateEksFields();
   const useExistingAnsible = ansibleMode.value === "existing";
+  document.querySelector("#managed-host-check-help").hidden = !useExistingTerraform || useExistingAnsible;
   sourceFields.terraform.hidden = sourceFields.terraform.disabled = !useExistingTerraform;
   sourceFields.ansible.hidden = sourceFields.ansible.disabled = !useExistingAnsible;
   terraformSettings.hidden = terraformSettings.disabled = useExistingTerraform;
@@ -238,7 +367,7 @@ function jenkinsVaultVariables() {
   if (ansibleMode.value === "existing") {
     if (verifiedJenkinsSource === JSON.stringify(jenkinsSourceRequest())) names.push(...detectedVaultVariables);
   } else {
-    names.push(form.elements.jenkins_admin_password_variable.value.trim(), form.elements.jenkins_admin_api_variable.value.trim());
+    names.push(form.elements.jenkins_admin_password_variable.value.trim());
   }
   return [...new Set(names)].sort();
 }
@@ -354,7 +483,7 @@ function discoverInventoryVault({retry = false} = {}) {
 function scheduleInventoryVaultLookup() {
   updateVaultSourceFields();
   clearTimeout(inventoryLookupTimer);
-  if (inventoryVaultRequest() && !currentInventoryDetection()) {
+  if (form.elements.setup_path.value === "provision" && inventoryVaultRequest() && !currentInventoryDetection()) {
     inventoryLookupTimer = setTimeout(() => discoverInventoryVault(), 300);
   }
 }
@@ -400,6 +529,10 @@ document.addEventListener("infrapilot:github-verified", scheduleInventoryVaultLo
 document.addEventListener("infrapilot:setup-step", scheduleInventoryVaultLookup);
 updateVaultSourceFields();
 
+function defaultSeparateEksName(name, environment) {
+  return ["preview", name, environment].join("-").slice(0, 50);
+}
+
 function readSettings() {
   for (const input of form.querySelectorAll("input:not([type=file])")) {
     input.value = input.value.trim();
@@ -407,9 +540,18 @@ function readSettings() {
   const {
     artifact_mode, artifact_url, artifact_user, terraform_mode, ansible_mode, github_owner, github_visibility,
     validation_target, key_source, manual_key_pair, ami_mode, pipeline_mode,
+    setup_path, build_provider, deployment_target,
     vault_source_mode, vault_github_repository, vault_github_commit, vault_github_path,
     github_connection_name, github_source_owner, aws_profile,
-    eks_node_minimum, eks_node_desired, eks_node_maximum,
+    eks_node_minimum, eks_node_desired, eks_node_maximum, eks_source,
+    separate_eks_name, separate_eks_account, separate_eks_region, separate_eks_cidrs, separate_eks_runner_role, separate_eks_node_type,
+    separate_eks_minimum, separate_eks_desired, separate_eks_maximum,
+    attached_eks_context, attached_eks_arn, attached_eks_namespace, handoff_mode,
+    handoff_controller_public, handoff_controller_private, handoff_agent_public, handoff_agent_private, handoff_ops_public, handoff_ops_private,
+    handoff_region, handoff_cluster, handoff_switch,
+    pair_inventory, pair_inventory_mode, pair_inventory_map, pair_region, pair_cluster, pair_switch, pair_confirmed,
+    jenkins_job, image_repository, pair_jenkins_mode, pair_jenkins_skip_tag,
+    managed_controller_output, managed_agent_output, managed_agent_private_output, managed_dockerhub_username, managed_vault_file,
     terraform_repository, terraform_commit, terraform_directory,
     ansible_repository, ansible_commit, ansible_directory, ansible_playbook, generated_jenkins_job, ...settings
   } = Object.fromEntries(new FormData(form));
@@ -418,12 +560,58 @@ function readSettings() {
     settings.existing_terraform = {
       repository: terraform_repository, commit: terraform_commit.toLowerCase(), directory: terraform_directory,
     };
+    if (eks_source === "separate") {
+      settings.separate_eks = {
+        cluster_name: separate_eks_name || defaultSeparateEksName(settings.name, settings.environment),
+        aws_account: separate_eks_account,
+        region: separate_eks_region,
+        api_cidrs: separate_eks_cidrs.split(",").map(value => value.trim()),
+        runner_role_arn: separate_eks_runner_role,
+        node_instance_type: separate_eks_node_type, minimum_nodes: Number(separate_eks_minimum),
+        desired_nodes: Number(separate_eks_desired), maximum_nodes: Number(separate_eks_maximum),
+      };
+    }
   } else {
     if (awsAccount) settings.aws_account = awsAccount;
     settings.eks_node_scaling = {
       minimum: Number(eks_node_minimum),
       desired: Number(eks_node_desired),
       maximum: Number(eks_node_maximum),
+    };
+  }
+  if (eks_source === "attached") {
+    settings.attached_eks = {context: attached_eks_context, cluster_arn: attached_eks_arn, namespace: attached_eks_namespace};
+  }
+  if (usesExistingPair()) {
+    return {
+      name: settings.name, repository: settings.repository, environment: settings.environment,
+      duration: Number(settings.duration), existing_terraform: settings.existing_terraform,
+      existing_ansible: {
+        repository: ansible_repository, commit: ansible_commit.toLowerCase(),
+        directory: ansible_directory, playbook: ansible_playbook,
+      },
+      existing_pair: {
+        inventory: pair_inventory?.trim() || null,
+        inventory_hosts: pair_inventory_mode === "mapped" ? readHostOverrides(pair_inventory_map) : {},
+        aws_region: pair_region?.trim() || null, eks_cluster_name: pair_cluster?.trim() || null,
+        eks_switch: pair_switch?.trim() || null, jenkins_job: jenkins_job.trim(), image_repository: image_repository.trim(),
+        ...(pair_jenkins_skip_tag?.trim() ? {jenkins_skip_tag: pair_jenkins_skip_tag.trim()} : {}),
+        ...(pair_jenkins_mode === "managed" ? {managed_jenkins: {
+          controller_output: managed_controller_output.trim(), agent_output: managed_agent_output.trim(),
+          agent_private_output: managed_agent_private_output.trim(), dockerhub_username: managed_dockerhub_username.trim(),
+          vault_file: managed_vault_file.trim(),
+        }} : {}),
+      },
+      separate_eks: settings.separate_eks, attached_eks: settings.attached_eks, github_connection: verifiedConnection,
+    };
+  }
+  if (terraform_mode === "existing" && ansible_mode === "generate" && handoff_mode === "mapped") {
+    settings.terraform_handoff = {
+      jenkins_controller: {public_ip: handoff_controller_public, private_ip: handoff_controller_private},
+      build_agent: {public_ip: handoff_agent_public, private_ip: handoff_agent_private},
+      platform_ops: {public_ip: handoff_ops_public, private_ip: handoff_ops_private},
+      aws_region: handoff_region,
+      eks_cluster_name: handoff_cluster || null, eks_switch: handoff_switch?.trim() || null,
     };
   }
   if (ansible_mode === "existing") {
@@ -439,6 +627,7 @@ function readSettings() {
     settings.existing_pipeline_services = selectedExistingServices();
     settings.jenkins_agent_label = form.elements.reuse_agent_label.value.trim();
   }
+  if (pipeline_mode === "generate") settings.jenkins_agent_label = selectedJenkinsAgentLabel();
   if (settings.generated_pipeline_path === "Jenkinsfile.infrapilot") delete settings.generated_pipeline_path;
   if (key_source === "manual") settings.key_pair = manual_key_pair;
   if (key_source === "file") settings.ssh_public_key = publicKeyFromFile;
@@ -513,6 +702,22 @@ function jenkinsSourceRequest() {
   };
 }
 
+function currentJenkinsAgentSource() {
+  if (ansibleMode.value !== "existing" || pipelineMode.value !== "generate") return undefined;
+  return jenkinsAgentSource?.key === JSON.stringify(jenkinsSourceRequest()) ? jenkinsAgentSource : undefined;
+}
+
+function selectedJenkinsAgentLabel() {
+  return currentJenkinsAgentSource() ? form.elements.jenkins_agent_label.value.trim() : "build-agent";
+}
+
+function updateJenkinsAgentField() {
+  const field = form.elements.jenkins_agent_label;
+  const manual = Boolean(currentJenkinsAgentSource()?.manual);
+  field.parentElement.hidden = field.disabled = !manual;
+  field.required = manual;
+}
+
 async function loadPreviewSettings({refresh = false} = {}) {
   const {ansible, pipeline, ...connection} = jenkinsSourceRequest();
   if ((!ansible && !pipeline) || !verifiedConnection || !connection.repository) return;
@@ -547,14 +752,14 @@ async function loadPreviewSettings({refresh = false} = {}) {
         updateExistingPipelineMappings();
       }
       if (script.image_repository) fields.dockerhub_repository.value = script.image_repository;
-    } else if (role?.agent_labels) {
+    } else if (role) {
       const label = fields.jenkins_agent_label;
-      if (!role.agent_labels.includes(label.value)) {
-        const options = role.agent_labels;
-        const preferred = options.includes("build-agent") ? "build-agent" : options.length === 1 ? options[0] : "";
-        label.value = preferred;
-        if (!preferred) document.querySelector("#advanced-jenkins-targets").open = true;
-      }
+      const options = role.agent_labels ?? [];
+      const previous = currentJenkinsAgentSource()?.manual && options.includes(label.value) ? label.value : "";
+      const automatic = options.includes("build-agent") ? "build-agent" : options.length === 1 ? options[0] : "";
+      jenkinsAgentSource = {key, manual: !automatic};
+      label.value = automatic || previous;
+      if (!label.value) document.querySelector("#advanced-jenkins-targets").open = true;
     }
     detectedVaultVariables = role?.vault_variables ?? [];
     verifiedJenkinsSource = key;
@@ -564,7 +769,14 @@ async function loadPreviewSettings({refresh = false} = {}) {
       ? "Choose the Jenkins build agent label in Advanced Jenkins settings."
       : "Source settings loaded. Review the preview job and validate setup before publishing.";
   } catch (error) {
-    if (revision === jenkinsSourceRevision) jenkinsSourceStatus.textContent = error.message;
+    if (key === JSON.stringify(jenkinsSourceRequest()) && revision === jenkinsSourceRevision) {
+      jenkinsSourceStatus.textContent = error.message;
+      if (ansible && !pipeline && !currentJenkinsAgentSource()) {
+        jenkinsAgentSource = {key, manual: true};
+        form.elements.jenkins_agent_label.value = "build-agent";
+        updatePipelineFields();
+      }
+    }
   } finally {
     if (revision === jenkinsSourceRevision) {
       pendingJenkinsSource = "";
@@ -575,13 +787,20 @@ async function loadPreviewSettings({refresh = false} = {}) {
 
 jenkinsInspectButton.addEventListener("click", () => loadPreviewSettings({refresh: true}));
 function loadVisiblePreviewSettings() {
-  if (!document.querySelector("[aria-labelledby=delivery-heading]").hidden) loadPreviewSettings();
+  if (!usesExistingPlatform() && !usesActionsEksProvision() && !usesKindProvision() && !document.querySelector("[aria-labelledby=delivery-heading]").hidden) loadPreviewSettings();
 }
 document.addEventListener("infrapilot:setup-step", loadVisiblePreviewSettings);
 document.addEventListener("infrapilot:github-verified", loadVisiblePreviewSettings);
+document.addEventListener("infrapilot:github-changed", updateJenkinsAgentField);
+form.addEventListener("input", event => {
+  if (["repository", "ansible_repository", "ansible_commit", "ansible_directory"].includes(event.target.name)) {
+    updateJenkinsAgentField();
+  }
+});
 form.addEventListener("change", event => {
-  if (["existing_pipeline_path", "pipeline_mode", "ansible_mode"].includes(event.target.name)
-      && !document.querySelector("[aria-labelledby=delivery-heading]").hidden) loadPreviewSettings();
+  if (["existing_pipeline_path", "pipeline_mode", "ansible_mode", "ansible_repository", "ansible_commit", "ansible_directory"].includes(event.target.name)) {
+    loadVisiblePreviewSettings();
+  }
 });
 
 function showCustomValue(input, enabled) {
@@ -935,7 +1154,8 @@ async function loadAwsChoices(refreshRegions) {
 
 let awsChoicesStarted = false;
 async function startAwsChoices() {
-  if (awsChoicesStarted || terraformSettings.disabled) return;
+  const platformPanel = terraformSettings.closest("[data-setup-panel]");
+  if (platformPanel.hidden || usesExistingPlatform() || usesActionsEksProvision() || usesKindProvision() || awsChoicesStarted || terraformSettings.disabled) return;
   awsChoicesStarted = true;
   const prior = awsProfile.value;
   awsProfile.disabled = true;
@@ -953,20 +1173,163 @@ async function startAwsChoices() {
   else awsChoicesStarted = false;
 }
 
+const actionsEksStatus = document.querySelector("#actions-eks-status");
+const actionsEksReview = document.querySelector("#review-actions-eks");
+const actionsEksDownload = document.querySelector("#download-actions-eks");
+
+function updateActionsWorkflowHelp() {
+  const generated = !form.elements.actions_eks_workflow_mode.disabled && form.elements.actions_eks_workflow_mode.value === "generated";
+  document.querySelector("#actions-eks-workflow-help").textContent = generated
+    ? "Download the workflow, review it, and merge it into the application repository’s main branch before provisioning."
+    : "The app must be in the InfraPilot project catalog. Review checks the approved workflow revision using the GitHub CLI connection on this host.";
+}
+
+form.elements.actions_eks_workflow_mode.addEventListener("change", () => {
+  updateActionsWorkflowHelp();
+  actionsEksStatus.textContent = "";
+});
+
+function actionsEksSettings() {
+  const fields = form.elements;
+  return {
+    repository: fields.repository.value.trim(),
+    namespace: fields.actions_eks_namespace.value.trim(),
+    image_pull_secret: fields.image_pull_secret.value.trim() || null,
+    workflow_mode: fields.actions_eks_workflow_mode.value,
+    cluster: {
+      cluster_name: fields.actions_eks_name.value.trim(), aws_account: fields.actions_eks_account.value.trim(),
+      region: fields.actions_eks_region.value.trim(),
+      api_cidrs: fields.actions_eks_cidrs.value.split(",").map(value => value.trim()),
+      runner_role_arn: fields.actions_eks_runner_role.value.trim(),
+      node_instance_type: fields.actions_eks_node_type.value.trim(),
+      minimum_nodes: fields.actions_eks_minimum.valueAsNumber, desired_nodes: fields.actions_eks_desired.valueAsNumber,
+      maximum_nodes: fields.actions_eks_maximum.valueAsNumber,
+    },
+  };
+}
+
+const kindSetupStatus = document.querySelector("#kind-setup-status");
+const kindSetupReview = document.querySelector("#verify-kind-setup");
+const kindSetupDownload = document.querySelector("#download-kind-setup");
+
+function localKindSettings() {
+  const fields = form.elements;
+  return {
+    repository: fields.repository.value.trim(), cluster_name: fields.jenkins_kind_name.value.trim(),
+    namespace: fields.jenkins_kind_namespace.value.trim(),
+    ...(usesGitHubActions() ? {image_pull_secret: fields.image_pull_secret.value.trim() || null,
+      workflow_mode: fields.actions_eks_workflow_mode.value}
+      : {jenkins_job: fields.jenkins_job.value.trim(), image_repository: fields.image_repository.value.trim()}),
+  };
+}
+
+kindSetupReview.addEventListener("click", async () => {
+  if (!validateSetupFields()) return;
+  const settings = localKindSettings();
+  kindSetupReview.disabled = true;
+  const github = usesGitHubActions();
+  kindSetupStatus.textContent = github ? "Verifying the approved workflow…" : "Verifying the configured Jenkins job…";
+  try {
+    const endpoint = github ? "/onboarding/review-github-kind-setup" : "/onboarding/review-jenkins-kind-setup";
+    const result = await (await post(endpoint, settings)).json();
+    if (usesKindProvision() && JSON.stringify(settings) === JSON.stringify(localKindSettings())) {
+      kindSetupStatus.textContent = github
+        ? `Verified ${result.workflow.project_name} · ${result.workflow.workflow_repository} @ ${result.workflow.workflow_sha}.`
+        : `Verified ${result.jenkins_job} on ${result.jenkins_url}.`;
+    }
+  } catch (error) {
+    if (usesKindProvision() && github === usesGitHubActions() && JSON.stringify(settings) === JSON.stringify(localKindSettings())) {
+      kindSetupStatus.textContent = error.message;
+    }
+  } finally {
+    kindSetupReview.disabled = false;
+  }
+});
+
+function downloadSetup(blob, filename) {
+  const link = document.createElement("a");
+  link.href = URL.createObjectURL(blob);
+  link.download = filename;
+  link.click();
+  setTimeout(() => URL.revokeObjectURL(link.href), 1000);
+}
+
+actionsEksReview.addEventListener("click", async () => {
+  if (!validateSetupFields()) return;
+  const settings = actionsEksSettings();
+  actionsEksReview.disabled = true;
+  actionsEksStatus.textContent = "Verifying the approved GitHub Actions workflow…";
+  try {
+    const result = await (await post("/onboarding/review-github-eks-setup", settings)).json();
+    if (usesActionsEksProvision() && JSON.stringify(settings) === JSON.stringify(actionsEksSettings())) {
+      actionsEksStatus.textContent = `Verified ${result.workflow.project_name} · ${result.workflow.workflow_repository} @ ${result.workflow.workflow_sha}.`;
+    }
+  } catch (error) {
+    if (usesActionsEksProvision()) actionsEksStatus.textContent = error.message;
+  } finally {
+    actionsEksReview.disabled = false;
+  }
+});
+
+form.addEventListener("input", () => {
+  actionsEksStatus.textContent = "";
+  kindSetupStatus.textContent = "";
+});
+
 form.addEventListener("submit", async (event) => {
   event.preventDefault();
-  if (setupStep !== 3) {
+  if (setupStep !== reviewStep) {
     goToStep(setupStep + 1);
     return;
   }
   if (!validateSetupFields()) return;
+  if (usesExistingPlatform()) {
+    document.dispatchEvent(new Event("infrapilot:validate-connection"));
+    return;
+  }
+  if (usesActionsEksProvision()) {
+    const settings = actionsEksSettings();
+    actionsEksDownload.disabled = true;
+    actionsEksStatus.textContent = "Preparing the EKS bundle…";
+    try {
+      const response = await post("/onboarding/github-eks-bundle", settings);
+      downloadSetup(await response.blob(), `${settings.cluster.cluster_name}-github-eks.zip`);
+      actionsEksStatus.textContent = settings.workflow_mode === "generated"
+        ? "Bundle downloaded. Merge the generated workflow before planning EKS."
+        : "Bundle downloaded. Create and review the Terraform plan using its README.";
+    } catch (error) {
+      actionsEksStatus.textContent = error.message;
+    } finally {
+      actionsEksDownload.disabled = false;
+    }
+    return;
+  }
+  if (usesKindProvision()) {
+    const settings = localKindSettings();
+    kindSetupDownload.disabled = true;
+    const github = usesGitHubActions();
+    kindSetupStatus.textContent = "Verifying the build provider and preparing the kind bundle…";
+    try {
+      const endpoint = github ? "/onboarding/github-kind-bundle" : "/onboarding/jenkins-kind-bundle";
+      const response = await post(endpoint, settings);
+      downloadSetup(await response.blob(), `${settings.cluster_name}-${github ? "github-actions" : "jenkins"}-kind.zip`);
+      kindSetupStatus.textContent = settings.workflow_mode === "generated"
+        ? "Bundle downloaded. Merge the generated workflow before creating the cluster."
+        : "Bundle downloaded. Use its README to create the local cluster.";
+    } catch (error) {
+      kindSetupStatus.textContent = error.message;
+    } finally {
+      kindSetupDownload.disabled = false;
+    }
+    return;
+  }
   const settings = readSettings();
 
   button.disabled = true;
   status.textContent = "Generating bundle…";
   try {
     if (!settings.github_connection && savedConnection) settings.github_connection = savedConnection;
-    const response = vaultSource.value === "device"
+    const response = !settings.existing_pair && vaultSource.value === "device"
       ? await post("/onboarding/private-vault-bundle", {settings, encrypted_vault: await readEncryptedVaultFile()})
       : await post("/onboarding/bundle", settings);
 
@@ -1077,7 +1440,10 @@ form.addEventListener("input", () => {
 });
 
 reviewButton.addEventListener("click", async () => {
-  const {name, repository, existing_terraform, existing_ansible, existing_pipeline_path, generated_pipeline_path, github_connection} = readSettings();
+  const {
+    name, repository, existing_terraform, existing_ansible, existing_pipeline_path, generated_pipeline_path,
+    github_connection, terraform_handoff,
+  } = readSettings();
   const current = ++reviewRevision;
   reviewResult.replaceChildren();
   reviewStatus.textContent = "Checking GitHub…";
@@ -1085,6 +1451,7 @@ reviewButton.addEventListener("click", async () => {
   try {
     const response = await post("/onboarding/github-review", {
       name, repository, existing_terraform, existing_ansible, existing_pipeline_path, generated_pipeline_path, github_connection,
+      ...(terraform_handoff ? {mapped_terraform: true} : {}),
       github_owner: githubDestinations.hidden ? undefined : form.elements.github_owner.value || undefined,
       visibility: form.elements.github_visibility.value,
     });
@@ -1224,6 +1591,84 @@ function defaultPreviewJobName() {
 
 function updateSetupSummary() {
   const fields = form.elements;
+  document.querySelector("#heading-project-name").textContent = fields.name.value.trim() || "a project";
+  if (usesKindProvision() && setupStep >= 2) {
+    const settings = localKindSettings();
+    const entries = [
+      ["Application", settings.repository || "—"],
+      ["Build provider", usesGitHubActions() ? "GitHub Actions" : "Existing Jenkins job"],
+      ["New kind cluster", settings.cluster_name || "—"], ["Preview namespace", settings.namespace || "—"],
+    ];
+    renderSummary(setupSummary, entries);
+    if (usesGitHubActions()) {
+      entries.push(["Workflow", settings.workflow_mode === "generated"
+        ? "Generate a workflow in the app repository" : "Use the approved workflow"]);
+      if (settings.image_pull_secret) entries.push(["Registry pull secret", settings.image_pull_secret]);
+    }
+    if (!usesGitHubActions()) entries.push(["Jenkins job", settings.jenkins_job || "—"],
+                                          ["Image repository", settings.image_repository || "—"]);
+    renderSummary(document.querySelector("#kind-setup-review"), entries);
+    return;
+  }
+  if (usesActionsEksProvision() && setupStep >= 2) {
+    const settings = actionsEksSettings();
+    const entries = [
+      ["Application", settings.repository || "—"],
+      ["Build provider", "GitHub Actions"],
+      ["Workflow", settings.workflow_mode === "generated" ? "Generate a workflow in the app repository" : "Use the approved workflow"],
+      ["New EKS cluster", settings.cluster.cluster_name || "—"],
+      ["Account and region", [settings.cluster.aws_account, settings.cluster.region].filter(Boolean).join(" · ") || "—"],
+      ["API access", settings.cluster.api_cidrs.filter(Boolean).join(", ") || "—"],
+      ["Preview namespace", settings.namespace || "—"],
+      ["Worker nodes", `${settings.cluster.node_instance_type} · ${settings.cluster.desired_nodes} desired`],
+    ];
+    if (settings.image_pull_secret) entries.push(["Registry pull secret", settings.image_pull_secret]);
+    renderSummary(setupSummary, entries);
+    renderSummary(document.querySelector("#actions-eks-review"), entries);
+    return;
+  }
+  if (usesExistingPlatform() || setupStep < 2) {
+    const entries = [
+      ["Project", fields.name.value || "—"], ["Repository", fields.repository.value || "—"],
+      ["Environment", fields.environment.value || "—"],
+    ];
+    if (setupStep > 0) {
+      if (fields.setup_path.value) entries.push(["Platform", usesExistingPlatform() ? "Use an existing platform" : "Provision a platform"]);
+      if (fields.build_provider.value) entries.push(["Build provider", usesGitHubActions() ? "GitHub Actions" : "Jenkins"]);
+      if (fields.deployment_target.value) entries.push(["Deployment target", usesKindTarget() ? "kind" : "EKS"]);
+    }
+    renderSummary(setupSummary, entries);
+    return;
+  }
+  if (usesExistingPair()) {
+    const entries = [
+      ["Project", fields.name.value || "—"], ["Repository", fields.repository.value || "—"],
+      ["Environment", fields.environment.value], ["Terraform", fields.terraform_repository.value || "—"],
+      ["Terraform revision and root", [fields.terraform_commit.value, fields.terraform_directory.value].join(" · ")],
+      ["Ansible", fields.ansible_repository.value || "—"],
+      ["Ansible revision and root", [fields.ansible_commit.value, fields.ansible_directory.value].join(" · ")],
+      ["Playbook", fields.ansible_playbook.value || "—"], ["Inventory", fields.pair_inventory.value || "Configured in ansible.cfg"],
+      ["Host addresses", fields.pair_inventory_mode.value === "mapped"
+        ? fields.pair_inventory_map.value.trim().split(/\r?\n/).join(" · ") || "—" : "Resolved by the selected inventory"],
+      ["EKS target", fields.eks_source.value === "terraform" ? [fields.pair_region.value, fields.pair_cluster.value].join(" · ")
+        : (fields.eks_source.value === "attached" ? fields.attached_eks_arn.value
+          : fields.separate_eks_name.value || defaultSeparateEksName(fields.name.value, fields.environment.value)) || "—"],
+      ["Jenkins setup", fields.pair_jenkins_mode.value === "skip"
+        ? `Skip plays tagged ${fields.pair_jenkins_skip_tag.value || "—"} and use existing Jenkins`
+        : fields.pair_jenkins_mode.value === "managed" ? "Provision a new Jenkins controller and build agent" : "Run the playbook as written"],
+      ["Jenkins job", fields.jenkins_job.value || "—"], ["Image repository", fields.image_repository.value || "—"],
+    ];
+    if (fields.pair_jenkins_mode.value === "managed") {
+      entries.push(["Controller SSH output", fields.managed_controller_output.value || "—"],
+        ["Build agent SSH output", fields.managed_agent_output.value || "—"],
+        ["Build agent private address output", fields.managed_agent_private_output.value || "—"],
+        ["Managed Jenkins Vault", fields.managed_vault_file.value || "—"]);
+      if (fields.pair_jenkins_skip_tag.value) entries.push(["Skip existing Jenkins plays tagged", fields.pair_jenkins_skip_tag.value]);
+    }
+    renderSummary(setupSummary, entries);
+    renderSummary(document.querySelector("#review-summary"), entries);
+    return;
+  }
   const vault = readGitHubVault();
   const entries = [
     ["Project", fields.name.value || "—"],
@@ -1236,7 +1681,7 @@ function updateSetupSummary() {
     ["Pipeline", pipelineMode.value === "existing" ? fields.existing_pipeline_path.value || "Existing Jenkinsfile" : "Generate InfraPilot pipeline"],
     ["Jenkinsfile path", pipelineMode.value === "existing" ? fields.existing_pipeline_path.value
       : fields.generated_pipeline_path.value],
-    ["Jenkins agent", (pipelineMode.value === "generate" ? fields.jenkins_agent_label.value
+    ["Jenkins agent", (pipelineMode.value === "generate" ? selectedJenkinsAgentLabel()
       : ansibleMode.value === "generate" ? fields.reuse_agent_label.value : "From existing Jenkinsfile") || "—"],
     ["Encrypted Ansible Vault", vault
       ? `${vault.repository || "Private GitHub repository"} @ ${vault.commit || "Select a commit"} · ${vault.path || "Select a file"}`
@@ -1258,10 +1703,39 @@ function updateSetupSummary() {
     ]);
   } else {
     entries.splice(5, 0, ["Terraform root", fields.terraform_directory.value || "—"]);
+    if (fields.eks_source.value === "separate") {
+      entries.push(["Preview EKS", fields.separate_eks_name.value.trim() || defaultSeparateEksName(fields.name.value.trim(), fields.environment.value.trim())],
+        ["Preview EKS account and region", [fields.separate_eks_account.value, fields.separate_eks_region.value].filter(Boolean).join(" · ") || "—"],
+        ["EKS API access", fields.separate_eks_cidrs.value || "—"],
+        ["EKS worker node type", fields.separate_eks_node_type.value || "—"],
+        ["EKS node scaling", [fields.separate_eks_minimum.value, fields.separate_eks_desired.value,
+          fields.separate_eks_maximum.value].join(" / ")],
+        ["Additional EKS runner role", fields.separate_eks_runner_role.value || "Cluster creator"]);
+    } else if (fields.eks_source.value === "terraform") {
+      entries.push(["Preview EKS", "From selected Terraform"]);
+    }
+  }
+  if (fields.eks_source.value === "attached") {
+    entries.push(["Preview EKS", fields.attached_eks_arn.value || "Existing cluster"],
+      ["EKS context", fields.attached_eks_context.value || "—"], ["Preview namespace", fields.attached_eks_namespace.value || "—"]);
   }
   if (ansibleMode.value === "existing") {
     entries.splice(-4, 0, ["Ansible root", fields.ansible_directory.value || "—"],
       ["Playbook", fields.ansible_playbook.value || "—"]);
+  }
+  if (terraformMode.value === "existing" && ansibleMode.value === "generate" && setupStep === reviewStep) {
+    entries.push(["Host preflight", "After Terraform applies, verify SSH, Python, sudo and Amazon Linux 2023 on x86-64 before configuring hosts."]);
+  }
+  if (terraformMode.value === "existing" && ansibleMode.value === "generate" && fields.handoff_mode.value === "mapped") {
+    entries.push(["Terraform handoff", "Mapped outputs"]);
+    if (setupStep === reviewStep) {
+      entries.push(["Jenkins controller outputs", [fields.handoff_controller_public.value, fields.handoff_controller_private.value].join(" · ")],
+        ["Build agent outputs", [fields.handoff_agent_public.value, fields.handoff_agent_private.value].join(" · ")],
+        ["Platform Ops outputs", [fields.handoff_ops_public.value, fields.handoff_ops_private.value].join(" · ")],
+        ["AWS region output", fields.handoff_region.value],
+        ["EKS switch variable", fields.handoff_switch.value || "Controlled by Terraform"]);
+      if (fields.eks_source.value === "terraform") entries.push(["EKS name output", fields.handoff_cluster.value]);
+    }
   }
   renderSummary(setupSummary, entries);
   if (pipelineMode.value === "generate") {
@@ -1302,7 +1776,6 @@ function updateSetupSummary() {
     }
   }
   renderSummary(document.querySelector("#review-summary"), entries);
-  document.querySelector("#heading-project-name").textContent = fields.name.value.trim() || "a project";
 }
 
 function githubChanges() {
@@ -1334,7 +1807,7 @@ function showSetupStep(step, focus = true) {
     else setupSteps[index].removeAttribute("aria-current");
   }
   setupBack.hidden = step === 0;
-  setupNext.hidden = step === setupPanels.length - 1;
+  setupNext.hidden = step === reviewStep;
   if (focus) setupPanels[step].querySelector("h2").focus();
   updateSetupSummary();
   document.dispatchEvent(new Event("infrapilot:setup-step"));
@@ -1349,8 +1822,22 @@ function validateNodeCounts() {
 
 function checkPanel(index) {
   validateNodeCounts();
+  validateSeparateNodeCounts();
+  if (usesActionsEksProvision()) {
+    const fields = form.elements;
+    const [minimum, desired, maximum] = [fields.actions_eks_minimum, fields.actions_eks_desired, fields.actions_eks_maximum]
+      .map(field => field.valueAsNumber);
+    fields.actions_eks_desired.setCustomValidity([minimum, desired, maximum].every(Number.isInteger)
+      && !(minimum <= desired && desired <= maximum) ? "Set node counts in minimum, desired, maximum order." : "");
+  }
   const panel = setupPanels[index];
-  const invalid = [...panel.querySelectorAll("input, select, textarea")].find(control => control.willValidate && !control.validity.valid);
+  const controls = [...panel.querySelectorAll("input, select, textarea")];
+  for (const control of controls) {
+    if (control.type === "text" && control.willValidate && control.closest("[data-connected-only]")) {
+      control.value = control.value.trim();
+    }
+  }
+  const invalid = controls.find(control => control.willValidate && !control.validity.valid);
   if (!invalid) return true;
   showSetupStep(index, false);
   for (let parent = invalid.parentElement; parent !== panel; parent = parent.parentElement) {
@@ -1382,7 +1869,18 @@ const draftStatus = document.querySelector("#draft-status");
 const clearDraft = document.querySelector("#clear-draft");
 const draftFields = [
   "name", "repository", "environment", "duration", "terraform_mode", "ansible_mode", "pipeline_mode",
+  "jenkins_kind_name", "jenkins_kind_namespace",
+  "actions_eks_workflow_mode", "actions_eks_name", "actions_eks_account", "actions_eks_region", "actions_eks_cidrs", "actions_eks_namespace",
+  "actions_eks_runner_role", "actions_eks_node_type", "actions_eks_minimum", "actions_eks_desired", "actions_eks_maximum",
   "terraform_repository", "terraform_commit", "terraform_directory", "ansible_repository", "ansible_commit",
+  "eks_source", "separate_eks_name", "separate_eks_account", "separate_eks_region", "separate_eks_cidrs",
+  "separate_eks_runner_role", "separate_eks_node_type", "separate_eks_minimum", "separate_eks_desired",
+  "separate_eks_maximum", "attached_eks_arn", "attached_eks_context", "attached_eks_namespace",
+  "pair_inventory", "pair_inventory_mode", "pair_inventory_map", "pair_region", "pair_cluster", "pair_switch",
+  "pair_jenkins_mode", "pair_jenkins_skip_tag",
+  "managed_controller_output", "managed_agent_output", "managed_agent_private_output", "managed_dockerhub_username", "managed_vault_file",
+  "handoff_mode", "handoff_controller_public", "handoff_controller_private", "handoff_agent_public", "handoff_agent_private",
+  "handoff_ops_public", "handoff_ops_private", "handoff_region", "handoff_cluster", "handoff_switch",
   "ansible_directory", "ansible_playbook", "generated_jenkins_job", "existing_pipeline_path", "state_bucket",
   "admin_cidr", "aws_profile", "region", "az_a", "az_b", "key_source", "key_pair", "manual_key_pair", "ami_mode", "ami_id",
   "host_type", "build_agent_type", "ops_type", "eks_node_type",
@@ -1392,7 +1890,7 @@ const draftFields = [
   "sonar_project", "sonar_organization", "snyk_organization", "snyk_project", "validation_target", "github_owner", "github_visibility",
   "github_source_owner", "vault_file", "vault_source_mode", "vault_github_repository", "vault_github_commit",
   "vault_github_path", "generated_pipeline_path", "jenkins_agent_label",
-  "jenkins_admin_username", "jenkins_admin_password_variable", "jenkins_admin_api_variable",
+  "jenkins_admin_username", "jenkins_admin_password_variable",
   ...[...form.querySelectorAll("[name^=release_], [name^=reuse_]")].map(control => control.name),
 ];
 const dynamicDraftOptions = {
@@ -1424,6 +1922,12 @@ function restoreDraft() {
       }
       if (control.type === "checkbox") control.checked = value === "true";
       else control.value = value;
+    }
+    if (usesExistingPair() && !draft.pair_inventory && !draft.pair_inventory_map
+        && typeof draft.handoff_inventory === "string" && draft.handoff_inventory.trim()) {
+      form.elements.pair_inventory.value = "inventory/hosts-dev.yml";
+      form.elements.pair_inventory_mode.value = "mapped";
+      form.elements.pair_inventory_map.value = draft.handoff_inventory;
     }
     amiRegion = awsRegion.value;
     for (const control of computeSelectors) {
@@ -1474,8 +1978,9 @@ document.querySelector("#help-button").addEventListener("click", () => {
   window.open("https://github.com/davidakud1-eng/infrapilot#generate-a-spring-boot-onboarding-bundle", "_blank", "noopener,noreferrer");
 });
 restoreDraft();
+updateSetupChoices();
+document.addEventListener("infrapilot:setup-step", startAwsChoices);
 showSetupStep(0, false);
-startAwsChoices();
 
 releaseButton.addEventListener("click", async () => {
   const repository = form.elements.repository.value.trim();

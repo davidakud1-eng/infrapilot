@@ -1,0 +1,43 @@
+jobs:
+  - script: |
+      import jenkins.model.Jenkins
+{% for item in jenkins_pipeline_jobs %}
+{% set owner = infrapilot_job_owner | default("InfraPilot preview job for " ~ item.repository_url ~ " (" ~ item.name ~ ")") %}
+      def existing{{ loop.index }} = Jenkins.get().getItem({{ item.name | to_json }})
+      if (existing{{ loop.index }} != null && existing{{ loop.index }}.description != {{ owner | to_json }}) {
+        throw new IllegalStateException("The selected Jenkins job name already belongs to another job")
+      }
+{% endfor %}
+{% for item in jenkins_pipeline_jobs %}
+{% set owner = infrapilot_job_owner | default("InfraPilot preview job for " ~ item.repository_url ~ " (" ~ item.name ~ ")") %}
+      pipelineJob('{{ item.name }}') {
+        description({{ owner | to_json }})
+        configure { node ->
+          def properties = node.get('properties')
+          def jobProperties = properties ? properties[0] : node.appendNode('properties')
+          jobProperties.appendNode('org.jenkinsci.plugins.workflow.job.properties.DisableConcurrentBuildsJobProperty')
+        }
+{% if item.infrapilot_parameters | default(false) | bool %}
+        parameters {
+          booleanParam('EKS_RUNTIME_ENABLED', false, 'Deploy the verified image to the InfraPilot EKS runtime.')
+          stringParam('GIT_COMMIT', '', 'Exact app commit for an InfraPilot preview.')
+          stringParam('INFRAPILOT_RUN_ID', '', 'InfraPilot preview request UUID.')
+        }
+{% endif %}
+        definition {
+          cpsScm {
+            scm {
+              git {
+                remote {
+                  url('{{ item.repository_url }}')
+                  credentials('{{ jenkins_pipeline_credentials_id }}')
+                }
+                branches('{{ jenkins_pipeline_branch }}')
+              }
+            }
+            scriptPath('{{ item.script_path | default(jenkins_pipeline_script_path) }}')
+            lightweight(true)
+          }
+        }
+      }
+{% endfor %}

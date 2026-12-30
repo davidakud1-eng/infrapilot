@@ -61,6 +61,8 @@ def published_jenkins_defaults(content, path=PIPELINE_PATH):
 
 
 def build_plan(request):
+    if request.settings.existing_pair:
+        raise ValueError("Download the reviewed bundle for an existing pair. No files need to be published.")
     login = response_data(get_from_github("user"), 200, "Sign in with GitHub CLI before publishing").get("login")
     if not isinstance(login, str) or not login:
         raise ValueError("GitHub identity could not be verified.")
@@ -120,6 +122,9 @@ def build_plan(request):
 
     settings_identity = request.model_dump(exclude={"approval"})
     settings_identity["settings"].pop("vault_file", None)
+    for field in ("separate_eks", "attached_eks", "terraform_handoff"):
+        if settings_identity["settings"].get(field) is None:
+            settings_identity["settings"].pop(field, None)
     for field in ("generated_pipeline_path", "existing_pipeline_services", "jenkins_admin_username"):
         if settings_identity["settings"][field] is None:
             settings_identity["settings"].pop(field)
@@ -127,9 +132,9 @@ def build_plan(request):
         settings_identity["settings"].pop("dedicated_preview_job")
     if settings.jenkins_agent_label == "build-agent":
         settings_identity["settings"].pop("jenkins_agent_label")
+    settings_identity["settings"].pop("jenkins_admin_api_variable", None)
     if settings.jenkins_admin_username is None:
         settings_identity["settings"].pop("jenkins_admin_password_variable")
-        settings_identity["settings"].pop("jenkins_admin_api_variable")
     for name in ("release_policy", "jenkins_bindings", "snyk_project"):
         if settings_identity["settings"][name] is None:
             settings_identity["settings"].pop(name)
@@ -192,7 +197,8 @@ def generated_repo(repository, fingerprint):
 def check_sources(settings):
     for component, source in (("Terraform", settings.existing_terraform), ("Ansible", settings.existing_ansible)):
         if source:
-            results = existing_source_checks(get_from_github, component, source)
+            options = {"mapped_terraform": True} if component == "Terraform" and settings.terraform_handoff else {}
+            results = existing_source_checks(get_from_github, component, source, **options)
             if not any(item["status"] == "passed" for item in results):
                 raise ValueError(f"The selected {component} source could not be verified. Run the GitHub review for details.")
 

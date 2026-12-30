@@ -1,0 +1,137 @@
+name: InfraPilot preview build
+
+on:
+  workflow_dispatch:
+    inputs:
+      app_commit:
+        description: Full commit SHA reachable from main
+        required: true
+        type: string
+
+permissions:
+  contents: read
+  packages: write
+
+jobs:
+  build-evidence:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 20
+    env:
+      APP_COMMIT: ${{ inputs.app_commit }}
+      APP_PATH: .
+    steps:
+      - name: Verify the application commit
+        shell: bash
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: |
+          [[ "$APP_COMMIT" =~ ^[0-9a-f]{40}$ ]]
+          comparison=$(gh api "repos/$GITHUB_REPOSITORY/compare/$APP_COMMIT...main?per_page=1" --jq '.status')
+          [[ "$comparison" == ahead || "$comparison" == identical ]]
+          printf 'IMAGE_REPOSITORY=ghcr.io/%s-preview\n' "${GITHUB_REPOSITORY,,}" >> "$GITHUB_ENV"
+
+      - name: Check out the application commit
+        uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683 # v4.2.2
+        with:
+          ref: ${{ inputs.app_commit }}
+          persist-credentials: false
+
+      - name: Test Java and verify coverage output
+        shell: bash
+        run: |
+          export JAVA_HOME="$JAVA_HOME_21_X64"
+          export PATH="$JAVA_HOME/bin:$PATH"
+          test "$(git rev-parse HEAD)" = "$APP_COMMIT"
+          mvn -B --no-transfer-progress -f "$APP_PATH/pom.xml" verify
+          test -s "$APP_PATH/target/site/jacoco/jacoco.xml"
+
+      - name: Install evidence tools
+        shell: bash
+        run: |
+          archive=trivy_0.77.0_Linux-64bit.tar.gz
+          curl -fsSL --retry 3 --max-time 120 \
+            "https://github.com/aquasecurity/trivy/releases/download/v0.77.0/$archive" \
+            -o "$RUNNER_TEMP/$archive"
+          printf "%s  %s\n" c9504e6ff8184b91e8e7266c84ad8538f76347f1e5488e07cb083855883cd9a6 "$RUNNER_TEMP/$archive" | sha256sum --check
+          mkdir -p "$RUNNER_TEMP/infrapilot-bin"
+          tar -xzf "$RUNNER_TEMP/$archive" -C "$RUNNER_TEMP/infrapilot-bin" trivy
+          echo "$RUNNER_TEMP/infrapilot-bin" >> "$GITHUB_PATH"
+          echo "DOCKER_CONFIG=$RUNNER_TEMP/infrapilot-docker" >> "$GITHUB_ENV"
+
+      - name: Authenticate to GitHub Container Registry
+        shell: bash
+        env:
+          GHCR_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: |
+          mkdir -p "$DOCKER_CONFIG"
+          printf '%s' "$GHCR_TOKEN" | docker login ghcr.io --username "$GITHUB_ACTOR" --password-stdin
+
+      - name: Publish the candidate image and capture its digest
+        shell: bash
+        run: |
+          repository="$IMAGE_REPOSITORY"
+          tag="${repository}:run-${GITHUB_RUN_ID}-${GITHUB_RUN_ATTEMPT}"
+          docker buildx build --platform linux/amd64 --push --tag "$tag" \
+            --label "org.opencontainers.image.source=https://github.com/$GITHUB_REPOSITORY" \
+            --label "org.opencontainers.image.revision=$APP_COMMIT" \
+            --metadata-file "$RUNNER_TEMP/build-metadata.json" "$APP_PATH"
+          digest=$(jq -er '."containerimage.digest" | select(test("^sha256:[0-9a-f]{64}$"))' \
+            "$RUNNER_TEMP/build-metadata.json")
+          echo "PUBLISHED_IMAGE=$repository@$digest" >> "$GITHUB_ENV"
+
+      - name: Scan the published digest
+        shell: bash
+        run: |
+          trivy image --image-src remote --platform linux/amd64 \
+            --scanners vuln --severity CRITICAL --ignore-unfixed --exit-code 1 \
+            --format json --output trivy-report.json "$PUBLISHED_IMAGE"
+
+      - name: Generate the InfraPilot build report
+        shell: bash
+        run: |
+          python3 - <<'PYTHON'
+          import json
+          import os
+          from pathlib import Path
+
+          env = os.environ
+          image = env["PUBLISHED_IMAGE"]
+          report = {
+              "schema_version": 1,
+              "policy": "local-github-actions",
+              "provider": "github-actions",
+              "build_id": f"{env['GITHUB_RUN_ID']}:{env['GITHUB_RUN_ATTEMPT']}",
+              "repository": env["GITHUB_REPOSITORY"].lower(),
+              "commit": env["APP_COMMIT"],
+              "image": image,
+              "checks": {
+                  "tests": {"outcome": "pass"},
+                  "jacoco": {"outcome": "pass"},
+                  "image_scan": {"outcome": "pass", "image": image},
+              },
+          }
+          Path("infrapilot-build-report.json").write_text(json.dumps(report) + "\n", encoding="utf-8")
+          PYTHON
+
+      - name: Archive passing build evidence
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
+        with:
+          name: infrapilot-build-report
+          path: infrapilot-build-report.json
+          if-no-files-found: error
+          retention-days: 7
+
+      - name: Upload coverage and scan reports
+        if: always()
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
+        with:
+          name: java-check-results
+          path: |
+            ${{ env.APP_PATH }}/target/site/jacoco/jacoco.xml
+            trivy-report.json
+          if-no-files-found: ignore
+          retention-days: 7
+
+      - name: Clear registry credentials
+        if: always()
+        run: docker logout ghcr.io

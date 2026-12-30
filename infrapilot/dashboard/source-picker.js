@@ -172,8 +172,12 @@ for (const picker of document.querySelectorAll("[data-source-picker]")) {
 
   function updatePlaybooks() {
     if (component !== "ansible") return;
-    const choices = roots.find(item => item.directory === root.value.trim())?.playbooks ?? [];
+    const selected = roots.find(item => item.directory === root.value.trim());
+    const choices = selected?.playbooks ?? [];
     fill("ansible-playbooks", choices);
+    document.querySelector("#ansible-inventories").replaceChildren(
+      ...(selected?.inventories ?? []).map(path => new Option(path, path))
+    );
     return choices;
   }
 
@@ -275,6 +279,8 @@ for (const picker of document.querySelectorAll("[data-source-picker]")) {
       try {
         const data = await (await post("/onboarding/source-choices", {
           component, action, page,
+          ...(component === "ansible" && terraformMode.value === "existing" && action === "paths"
+            ? {existing_pair: true} : {}),
           github_connection: verifiedConnection,
           ...(action === "repositories" && !vault && sourceOwner.value.trim() ? {owner: sourceOwner.value.trim()} : {}),
           ...(action === "repositories" ? {} : {repository: repository.value.trim()}),
@@ -298,7 +304,7 @@ for (const picker of document.querySelectorAll("[data-source-picker]")) {
             if (roots.length && !roots.some(item => item.directory === root.value.trim())) {
               status.textContent = "Choose a listed root or confirm the current path manually.";
             } else {
-              status.textContent = roots.length ? "Root choices are available." : "No compatible roots found. You can enter a path manually.";
+              status.textContent = roots.length ? "Root choices are available." : "No matching roots found. You can enter the path manually.";
             }
             updatePlaybooks();
           } else {

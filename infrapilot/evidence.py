@@ -12,7 +12,9 @@ from infrapilot.release_policy import ReleasePolicy
 REQUIRED_CHECKS = ("tests", "jacoco", "sonar", "snyk", "image_scan")
 LOCAL_CHECKS = ("tests", "jacoco", "image_scan")
 NAME_PART = r"[a-z0-9]+(?:(?:[._]|__|-+)[a-z0-9]+)*"
-IMAGE_REF = rf"^[a-z0-9][a-z0-9.-]*(?::[0-9]+)?(?:/{NAME_PART})+@sha256:[0-9a-f]{{64}}$"
+REPOSITORY_PART = rf"[a-z0-9][a-z0-9.-]*(?::[0-9]+)?(?:/{NAME_PART})+"
+IMAGE_REPOSITORY = rf"^{REPOSITORY_PART}$"
+IMAGE_REF = rf"^{REPOSITORY_PART}@sha256:[0-9a-f]{{64}}$"
 Outcome = Literal["pass", "fail", "error", "skipped"]
 
 

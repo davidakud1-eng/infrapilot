@@ -72,6 +72,25 @@ class JenkinsEksTest(unittest.TestCase):
             self.assertEqual(result["preview_job_name"], name)
             self.assertNotIn("release_policy", result)
 
+    def test_generated_token_file_is_used_for_readiness_and_kept_for_the_worker(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            directory = Path(tmp)
+            token = directory / "jenkins-api-token"
+            (directory / "terraform-output.json").write_bytes(FIXTURE.read_bytes())
+            (directory / "bootstrap.json").write_text(json.dumps({
+                "stage": "ready", "enable_eks": True, "jenkins_job": JOB, "jenkins_token_file": str(token),
+            }), encoding="utf-8")
+            connection = ("https://jenkins.example.test", JOB, "bot-auth")
+            with patch("infrapilot.jenkins_eks.check_target", return_value={"authorization": "allowed"}), \
+                 patch("infrapilot.jenkins_eks.jenkins_settings", return_value=connection) as settings, \
+                 patch("infrapilot.jenkins_eks.check_jenkins_ready") as readiness, \
+                 patch("infrapilot.jenkins_eks.namespace_uid", return_value="namespace-uid"), \
+                 patch.dict("os.environ", {"INFRAPILOT_JENKINS_REPOSITORY": REPOSITORY}, clear=True):
+                result = configuration(directory, CONTEXT, NAMESPACE, IMAGE_REPOSITORY)
+            settings.assert_called_once_with(None, token_file=token)
+            readiness.assert_called_once_with(connection)
+            self.assertEqual(result["jenkins_token_file"], token)
+
     def test_worker_waits_then_deploys_and_recovers_without_rebuilding(self):
         run = {"id": uuid4(), "request": {"repository": REPOSITORY, "profile": "jenkins-eks"},
                "deployment_status": None}

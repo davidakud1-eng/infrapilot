@@ -9,7 +9,7 @@ from psycopg.types.json import Jsonb
 from infrapilot.catalog import jenkins_project
 from infrapilot.cleanup import cleanup_one
 from infrapilot.db import connect
-from infrapilot.eks import deploy_eks, recover_eks
+from infrapilot.eks import deploy_eks, recover_eks, validate_local_api
 from infrapilot.evidence import IMAGE_REF
 from infrapilot.jenkins_flow import advance_jenkins
 from infrapilot.preflight import validate_target
@@ -24,17 +24,29 @@ def validate_configuration(context, namespace):
     validate_target(context, namespace)
 
 
-def tick_preview(context, namespace, image_repository, *, github=None, eks=None):
+def tick_preview(context, namespace, image_repository, *, github=None, eks=None, jenkins=None):
     config = {"context": context, "namespace": namespace, "image_repository": image_repository}
-    profile = "jenkins-kind" if github is None else "github-actions-kind"
     if github is not None:
+        profile = "github-actions-eks" if eks is not None else "github-actions-kind"
         config.update(github)
+    elif jenkins is not None:
+        profile = "jenkins-kind-connected"
+        config.update(jenkins)
+        validate_local_api(context)
+    else:
+        profile = "jenkins-eks" if eks is not None else "jenkins-kind"
     if eks is not None:
-        profile = "jenkins-eks"
         config.update(eks)
-        if namespace_uid(context, namespace) != config["namespace_uid"]:
-            raise ValueError("The EKS namespace identity changed. Review the worker target.")
-    lock_key = {"jenkins-kind": 1, "github-actions-kind": 2, "jenkins-eks": 3}[profile]
+    if config.get("namespace_uid") and namespace_uid(context, namespace) != config["namespace_uid"]:
+        raise ValueError("The Kubernetes namespace identity changed. Review the worker target.")
+
+    repository = config["jenkins_repository"] if jenkins is not None else None
+    project_id = config.get("project_id") if github is not None else None
+    generated_kind = profile == "github-actions-kind" and config.get("workflow_mode") == "generated"
+    workflow_filter = str(generated_kind).lower() if profile == "github-actions-kind" else None
+    target = {key: value for key, value in config.items() if key != "jenkins_token_file"}
+    lock_key = {"jenkins-kind": 1, "github-actions-kind": 2, "jenkins-eks": 3,
+                "github-actions-eks": 4, "jenkins-kind-connected": 5}[profile]
     with connect() as conn:
         # A distinct lock from the per-run deploy/recovery lock.
         if not conn.execute(
@@ -42,7 +54,13 @@ def tick_preview(context, namespace, image_repository, *, github=None, eks=None)
         ).fetchone()["acquired"]:
             return
         conn.commit()
-        options = {key: config[key] for key in ("release_policy", "preview_job_name") if key in config} if eks else {}
+        options = {key: config[key] for key in ("release_policy", "preview_job_name") if key in config}
+        if repository:
+            options["repository"] = repository
+        if project_id:
+            options["project_id"] = project_id
+        if generated_kind:
+            options["generated_workflow"] = True
         run_once(profile=profile, **options)
         cleanup_one(context, namespace)
         run = conn.execute(
@@ -50,16 +68,19 @@ def tick_preview(context, namespace, image_repository, *, github=None, eks=None)
             SELECT runs.id, runs.request, runs.plan, runs.automation, deployment.status AS deployment_status
             FROM runs LEFT JOIN preview_deployments AS deployment ON deployment.run_id = runs.id
             WHERE runs.status = 'planned' AND runs.request->>'profile' = %s
+              AND (%s::text IS NULL OR runs.request->>'repository' = %s)
+              AND (%s::text IS NULL OR runs.request->>'project_id' = %s)
+              AND (%s::text IS NULL OR COALESCE(runs.request->>'generated_workflow', 'false') = %s)
               AND NOT (COALESCE(runs.automation->>'stage', '') = ANY(%s))
             ORDER BY runs.updated_at, runs.id LIMIT 1
             """,
-            (profile, list(TERMINAL_STAGES)),
+            (profile, repository, repository, project_id, project_id, workflow_filter, workflow_filter, list(TERMINAL_STAGES)),
         ).fetchone()
         conn.commit()
         if run is None:
             return
         previous = run["automation"] or {}
-        if previous.get("target", config) != config:
+        if previous.get("target", target) != target:
             save_stage(conn, run["id"], previous["target"], {
                 **previous, "stage": "needs_review", "detail": "The configured worker target changed.",
             })
@@ -69,13 +90,13 @@ def tick_preview(context, namespace, image_repository, *, github=None, eks=None)
         def checkpoint(result):
             # Keep the receipt and dispatch timestamp through deployment and recovery.
             durable_fields = (
-                "github_run_id", "github_url", "github_started_at", "jenkins_image_repository",
+                "github_run_id", "github_url", "github_started_at", "github_workflow_sha", "jenkins_image_repository",
                 "github_report_retries", "github_report_retry_at",
             )
             for key in durable_fields:
                 if key in previous and key not in result:
                     result[key] = previous[key]
-            save_stage(conn, run["id"], config, result)
+            save_stage(conn, run["id"], target, result)
 
         checkpoint(previous)
         try:
@@ -89,11 +110,12 @@ def tick_preview(context, namespace, image_repository, *, github=None, eks=None)
 def advance_preview(run, config, previous, checkpoint, *, github, kind_ci=True):
     run_id = run["id"]
     context, namespace = config["context"], config["namespace"]
-    if not kind_ci and run["request"]["repository"] != config["jenkins_repository"]:
-        raise ValueError("The request repository does not match the approved EKS Jenkins job.")
-    if not kind_ci and (run.get("plan") or {}).get("release_policy") != config.get("release_policy"):
+    connected_jenkins = not github and (not kind_ci or "jenkins_repository" in config)
+    if connected_jenkins and run["request"]["repository"] != config["jenkins_repository"]:
+        raise ValueError("The request repository does not match the approved Jenkins job.")
+    if connected_jenkins and (run.get("plan") or {}).get("release_policy") != config.get("release_policy"):
         raise ValueError("The reviewed release policy changed. Queue a new preview for this policy.")
-    if not kind_ci and (run.get("plan") or {}).get("preview_job_name") != config.get("preview_job_name"):
+    if connected_jenkins and (run.get("plan") or {}).get("preview_job_name") != config.get("preview_job_name"):
         raise ValueError("The approved Jenkins preview job changed. Queue a new preview for this job.")
     status = run["deployment_status"]
     if status == "ready":
@@ -109,7 +131,10 @@ def advance_preview(run, config, previous, checkpoint, *, github, kind_ci=True):
     if github:
         from infrapilot.github_flow import advance, resolve_request
 
-        project = resolve_request(run["request"], config["repository"])
+        if config.get("project_id") and run["request"].get("project_id") != config["project_id"]:
+            raise ValueError("The request does not match the approved GitHub Actions project.")
+        project = resolve_request(run["request"], config["repository"],
+                                  **({"generated": True} if config.get("workflow_mode") == "generated" else {}))
         # Resume from the deployment checkpoint with the saved evidence.
         result = previous if previous["stage"] == "deploying" else advance(
             run, config, previous, checkpoint, project,
@@ -119,6 +144,8 @@ def advance_preview(run, config, previous, checkpoint, *, github, kind_ci=True):
             "port": project["port"], "health_path": project["health_path"],
         }
         image_repository = project["image_repository"]
+        if not kind_ci or config.get("namespace_uid"):
+            deploy_options["expected_namespace_uid"] = config["namespace_uid"]
     else:
         project = jenkins_project(run["request"])
         if project:
@@ -133,11 +160,16 @@ def advance_preview(run, config, previous, checkpoint, *, github, kind_ci=True):
             deploy_options = {"port": project["port"], "health_path": project["health_path"]}
         elif not image_repository:
             raise ValueError("Provide --image-repository for a legacy Jenkins request.")
-        if not kind_ci:
+        if connected_jenkins:
             deploy_options.update(
                 approved_jenkins_job=config["jenkins_job"], expected_namespace_uid=config["namespace_uid"],
             )
-        result = advance_jenkins(run_id, catalog_job=project is not None)
+        connection = {}
+        if connected_jenkins and "jenkins_token_file" in config:
+            connection["token_file"] = config["jenkins_token_file"]
+        if connected_jenkins and "jenkins_url" in config:
+            connection["repository"] = config["jenkins_repository"]
+        result = advance_jenkins(run_id, catalog_job=project is not None, **connection)
     if result["stage"] not in {"eligible", "deploying"}:
         return result
 

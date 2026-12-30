@@ -112,7 +112,7 @@ function renderDetails(run) {
       ["GitHub Actions run", run.automation.github_url], ["Detail", run.automation.detail],
     ], badge(automationLabels[run.automation.stage] ?? run.automation.stage));
   }
-  if ((run.request.profile !== "github-actions-kind" && report?.provider !== "github-actions") || build) {
+  if ((!run.request.profile?.startsWith("github-actions-") && report?.provider !== "github-actions") || build) {
     section("Jenkins", [
       ["Queue state", build?.queue_state], ["Build number", build?.build_number ?? report?.build_id],
       ["Result", build?.build_result], ["Detail", build?.detail],
@@ -240,22 +240,53 @@ let pendingSubmission = null;
 
 const projectSelect = document.querySelector("#project-id");
 const repositoryInput = document.querySelector("#repository");
+const workflowMode = document.querySelector("#github-workflow-mode");
 let projectCatalog;
 
-async function updateProjectFields() {
-  const catalogWorkflow = profileSelect.value !== "local-preview";
+const previewSetup = new URLSearchParams(window.location.search);
+const setupProfile = previewSetup.get("profile");
+const setupProject = previewSetup.get("project");
+const githubProfiles = ["github-actions-kind", "github-actions-eks"];
+const catalogProfiles = ["jenkins-kind", ...githubProfiles];
+const connectedJenkinsProfiles = ["jenkins-eks", "jenkins-kind-connected"];
+if ([...connectedJenkinsProfiles, ...githubProfiles].includes(setupProfile)) {
+  profileSelect.value = setupProfile;
+  const setupRepository = previewSetup.get("repository") || "";
+  if (githubProfiles.includes(setupProfile) && previewSetup.get("workflow") === "generated") {
+    workflowMode.value = "generated";
+  }
+  if ((connectedJenkinsProfiles.includes(setupProfile) || workflowMode.value === "generated") && /^[A-Za-z0-9_-]+\/[A-Za-z0-9_.-]+$/.test(setupRepository)) {
+    repositoryInput.value = setupRepository.slice(0, 180);
+  }
+  const hours = previewSetup.get("hours") || "";
+  if (/^(?:[1-9]|1[0-9]|2[0-4])$/.test(hours)) document.querySelector("#expiry").value = hours;
+  document.querySelector("#create-panel").open = true;
+}
+
+function usesGeneratedWorkflow() {
+  return githubProfiles.includes(profileSelect.value) && workflowMode.value === "generated";
+}
+
+async function updateProjectFields(preferredProject) {
+  const generated = usesGeneratedWorkflow();
+  const catalogWorkflow = catalogProfiles.includes(profileSelect.value) && !generated;
+  document.querySelector("#github-workflow-field").hidden = workflowMode.disabled = !githubProfiles.includes(profileSelect.value);
   document.querySelector("#repository-field").hidden = catalogWorkflow;
   repositoryInput.disabled = catalogWorkflow;
   document.querySelector("#project-field").hidden = !catalogWorkflow;
   projectSelect.disabled = !catalogWorkflow;
   const hints = {
     "jenkins-kind": "Requires a running Jenkins-to-kind worker.",
+    "jenkins-kind-connected": "Requires the connected Jenkins-to-kind worker for this repository.",
+    "github-actions-eks": "Requires the configured GitHub Actions-to-EKS worker for the selected project.",
+    "jenkins-eks": "Requires a configured Jenkins-to-EKS worker for this repository.",
     "github-actions-kind": "Requires a running GitHub Actions-to-kind worker.",
     "local-preview": "Use the local demo worker to plan this request.",
   };
-  document.querySelector("#worker-hint").textContent = hints[profileSelect.value];
+  document.querySelector("#worker-hint").textContent = generated
+    ? "Requires the configured preview worker for this repository’s generated workflow." : hints[profileSelect.value];
   if (!catalogWorkflow) return;
-  const selectedProject = projectSelect.value;
+  const selectedProject = preferredProject || projectSelect.value;
   projectSelect.replaceChildren();
   try {
     if (!projectCatalog) {
@@ -263,7 +294,7 @@ async function updateProjectFields() {
       if (!response.ok) throw new Error();
       projectCatalog = await response.json();
     }
-    if (profileSelect.value === "local-preview") return;
+    if (!catalogProfiles.includes(profileSelect.value) || usesGeneratedWorkflow()) return;
     const options = projectCatalog
       .filter(project => (project.profiles ?? [project.profile]).includes(profileSelect.value))
       .map(project => new Option(project.name, project.id));
@@ -271,14 +302,15 @@ async function updateProjectFields() {
     if (options.some(option => option.value === selectedProject)) projectSelect.value = selectedProject;
     if (!options.length) createStatus.textContent = "No project is configured for this workflow.";
   } catch {
-    if (profileSelect.value !== "local-preview") {
+    if (catalogProfiles.includes(profileSelect.value) && !usesGeneratedWorkflow()) {
       createStatus.textContent = "Could not load the project catalog. Refresh the page and try again.";
     }
   }
 }
 
-profileSelect.addEventListener("change", updateProjectFields);
-updateProjectFields();
+profileSelect.addEventListener("change", () => updateProjectFields());
+workflowMode.addEventListener("change", () => updateProjectFields());
+updateProjectFields(githubProfiles.includes(setupProfile) ? setupProject : undefined);
 
 createForm.addEventListener("submit", async (event) => {
   event.preventDefault();
@@ -287,13 +319,14 @@ createForm.addEventListener("submit", async (event) => {
   const projectId = fields.get("project_id");
   const repository = fields.get("repository")?.trim();
   if (!projectId && !/^[A-Za-z0-9_-]+\/[A-Za-z0-9_.-]+$/.test(repository ?? "")) {
-    createStatus.textContent = fields.get("profile") === "local-preview"
+    createStatus.textContent = usesGeneratedWorkflow() || !catalogProfiles.includes(fields.get("profile"))
       ? "Enter the repository as owner/name."
       : "Select an approved project.";
     return;
   }
   const body = JSON.stringify({
     ...(projectId ? { project_id: projectId } : { repository }),
+    ...(usesGeneratedWorkflow() ? { generated_workflow: true } : {}),
     commit: fields.get("commit").trim().toLowerCase(),
     profile: fields.get("profile"),
     expires_in_hours: Number(fields.get("expiry")),

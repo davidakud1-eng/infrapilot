@@ -1,0 +1,62 @@
+---
+- name: Confirm the generated inventory targets
+  hosts: localhost
+  connection: local
+  gather_facts: false
+  any_errors_fatal: true
+  tasks:
+    - name: Verify the expected host alias for each managed role
+      ansible.builtin.assert:
+        that: groups.get(item.group, []) == [item.host]
+        fail_msg: "Expected the managed inventory group {{ item.group }} to contain only {{ item.host }}."
+        quiet: true
+      when: item.group != 'platform_ops' or not (infrapilot_managed_jenkins_only | default(false))
+      loop:
+        - {group: jenkins, host: jenkins-controller}
+        - {group: build_agents, host: build-agent}
+        - {group: platform_ops, host: platform-ops}
+
+- name: Check hosts for the generated Ansible roles
+  hosts: "{{ 'jenkins:build_agents' if (infrapilot_managed_jenkins_only | default(false)) else 'jenkins:build_agents:platform_ops' }}"
+  remote_user: ec2-user
+  gather_facts: false
+  any_errors_fatal: true
+  tasks:
+    - name: Wait for SSH and the configured Python interpreter
+      ansible.builtin.wait_for_connection:
+        timeout: 60
+
+    - name: Verify passwordless sudo and read operating system facts
+      become: true
+      become_method: sudo
+      become_flags: -n
+      ansible.builtin.setup:
+        gather_subset:
+          - '!all'
+          - '!min'
+          - architecture
+          - distribution
+          - service_mgr
+
+    - name: Verify Amazon Linux 2023 on x86_64 with systemd
+      ansible.builtin.assert:
+        that:
+          - ansible_facts.distribution == 'Amazon'
+          - ansible_facts.distribution_major_version == '2023'
+          - ansible_facts.architecture == 'x86_64'
+          - ansible_facts.service_mgr == 'systemd'
+        quiet: true
+        fail_msg: >-
+          {{ inventory_hostname }} ({{ ansible_host }}) must run Amazon Linux 2023 on x86_64 with systemd.
+          Detected {{ ansible_facts.distribution | default('unknown OS') }}
+          {{ ansible_facts.distribution_version | default('unknown version') }},
+          {{ ansible_facts.architecture | default('unknown architecture') }},
+          {{ ansible_facts.service_mgr | default('unknown service manager') }}.
+
+    - name: Verify Python can load the DNF bindings
+      become: true
+      become_method: sudo
+      become_flags: -n
+      ansible.builtin.command:
+        argv: [/usr/bin/python3, -c, 'import dnf']
+      changed_when: false

@@ -8,23 +8,23 @@ from infrapilot.jenkins import enqueue_build, jenkins_settings
 
 
 def resolved_job(run, project):
-    if run["request"].get("profile") == "jenkins-eks":
+    if run["request"].get("profile") in {"jenkins-eks", "jenkins-kind-connected"}:
         name = (run.get("plan") or {}).get("preview_job_name")
         if name:
             return name
     return project["job"] if project else None
 
 
-def run_settings(run_id):
+def run_settings(run_id, *, token_file=None):
     with connect() as conn:
         run = conn.execute("SELECT request, plan FROM runs WHERE id = %s", (run_id,)).fetchone()
     if run is None:
         raise ValueError("Unknown InfraPilot run.")
     project = jenkins_project(run["request"])
-    return jenkins_settings(resolved_job(run, project))
+    return jenkins_settings(resolved_job(run, project), **({"token_file": token_file} if token_file else {}))
 
 
-def start_jenkins(run_id):
+def start_jenkins(run_id, *, token_file=None, repository=None):
     with connect() as conn:
         run = conn.execute(
             "SELECT request, plan FROM runs WHERE id = %s AND status = 'planned' FOR UPDATE",
@@ -33,9 +33,11 @@ def start_jenkins(run_id):
         if run is None:
             raise ValueError("A planned run is required to start a Jenkins build.")
         project = jenkins_project(run["request"])
-        base, job_url, auth = jenkins_settings(resolved_job(run, project))
-        repository = project["repository"] if project else os.environ.get("INFRAPILOT_JENKINS_REPOSITORY", "")
-        if run["request"]["repository"] != repository:
+        base, job_url, auth = jenkins_settings(resolved_job(run, project), **({"token_file": token_file} if token_file else {}))
+        approved_repository = project["repository"] if project else (
+            repository or os.environ.get("INFRAPILOT_JENKINS_REPOSITORY", "")
+        )
+        if run["request"]["repository"] != approved_repository:
             raise ValueError("The run repository does not match the configured Jenkins job.")
         existing = conn.execute(
             "SELECT status, queue_url, job_url FROM jenkins_submissions WHERE run_id = %s", (run_id,)
@@ -75,10 +77,10 @@ def update_submission(run_id, status, queue_url=None, detail=None):
         )
 
 
-def sync_jenkins(run_id):
+def sync_jenkins(run_id, *, token_file=None):
     from infrapilot.jenkins import read_queue_item
 
-    base, job_url, auth = run_settings(run_id)
+    base, job_url, auth = run_settings(run_id, **({"token_file": token_file} if token_file else {}))
     with connect() as conn:
         submission = conn.execute(
             """

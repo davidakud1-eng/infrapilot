@@ -28,7 +28,8 @@ def main():
     submit.add_argument("commit")
     submit.add_argument("--expires-in-hours", type=int, default=8)
     submit.add_argument("--key")
-    submit.add_argument("--profile", choices=("local-preview", "jenkins-kind", "github-actions-kind", "jenkins-eks"), default="local-preview")
+    submit.add_argument("--generated-workflow", action="store_true", help="Use the generated repository-local GitHub Actions workflow.")
+    submit.add_argument("--profile", choices=("local-preview", "jenkins-kind", "jenkins-kind-connected", "github-actions-kind", "github-actions-eks", "jenkins-eks"), default="local-preview")
     status = commands.add_parser("status")
     status.add_argument("run_id", type=UUID)
     deploy = commands.add_parser("deploy-local")
@@ -78,20 +79,29 @@ def main():
         deploy_kind.add_argument("--image-repository", required=True)
         if name == "deploy-kind-github-actions":
             deploy_kind.add_argument("--image-pull-secret", help="Existing registry pull secret in the target namespace.")
-    for name in ("worker-jenkins-kind", "worker-github-actions-kind", "worker-jenkins-eks"):
+    connected_workers = ("worker-jenkins-kind-connected", "worker-github-actions-eks")
+    legacy_workers = ("worker-jenkins-kind", "worker-github-actions-kind", "worker-jenkins-eks")
+    for name in (*legacy_workers, *connected_workers):
         preview_worker = commands.add_parser(name)
-        preview_worker.add_argument("--context", required=True)
-        preview_worker.add_argument("--namespace", required=True)
-        preview_worker.add_argument(
-            "--image-repository", required=name == "worker-jenkins-eks",
-            help="Approved registry image repository." if name == "worker-jenkins-eks"
-            else "Approved image repository for legacy Jenkins runs.",
-        )
         preview_worker.add_argument("--once", action="store_true")
+        if name in connected_workers:
+            preview_worker.add_argument("--connection-config", type=Path, required=True,
+                                        help="Use the verified connection settings downloaded from Project Setup.")
+            preview_worker.add_argument("--check-only", action="store_true", help="Verify the connection without processing previews.")
+            continue
+        preview_worker.add_argument("--context", required=name == "worker-jenkins-kind")
+        preview_worker.add_argument("--namespace", required=name == "worker-jenkins-kind")
+        preview_worker.add_argument("--image-repository", help="Approved registry image repository.")
         if name == "worker-jenkins-eks":
-            preview_worker.add_argument("--bootstrap-run-dir", type=Path, required=True)
-            preview_worker.add_argument("--project-config", type=Path, help="Operator-approved project.json for a generated release policy.")
+            source = preview_worker.add_mutually_exclusive_group(required=True)
+            source.add_argument("--bootstrap-run-dir", type=Path, help="Use an InfraPilot bootstrap checkpoint.")
+            source.add_argument("--existing-cluster-arn", help="Connect to an already provisioned EKS cluster.")
+            source.add_argument("--connection-config", type=Path, help="Use the existing platform settings downloaded from Project Setup.")
+            preview_worker.add_argument("--project-config", type=Path, help="Operator-approved project.json with the Jenkins job and release policy.")
+            preview_worker.add_argument("--check-only", action="store_true", help="Verify the target and job without claiming queued runs.")
         if name == "worker-github-actions-kind":
+            preview_worker.add_argument("--connection-config", type=Path, help="Use connection settings from kind provisioning.")
+            preview_worker.add_argument("--check-only", action="store_true", help="Verify the worker target without processing previews.")
             preview_worker.add_argument("--image-pull-secret")
     github_report = commands.add_parser("make-github-actions-report")
     github_report.add_argument("--repository", required=True)
@@ -125,6 +135,7 @@ def main():
     configure.add_argument("--ssh-key-file", type=Path)
     configure.add_argument("--vault-password-file", type=Path)
     configure.add_argument("--project-config", type=Path, help="Downloaded project.json with the external Vault path.")
+    configure.add_argument("--jenkins-token-file", type=Path, help="Protected file for the generated InfraPilot Jenkins token.")
     commands.add_parser("bootstrap-check-jenkins", help="Check the configured Jenkins job without starting a build.")
     vault_check = commands.add_parser("bootstrap-check-vault", help="Test access to the bootstrap Ansible Vault.")
     vault_check.add_argument("--ansible-repo", type=Path, required=True)
@@ -141,9 +152,50 @@ def main():
     apply = commands.add_parser("bootstrap-apply", help="Apply an approved plan and configure the DP platform.")
     apply.add_argument("--run-dir", type=Path, required=True)
     apply.add_argument("--approve-sha256", required=True)
+    apply.add_argument("--approve-eks-sha256", help="Approve the separate EKS plan printed by bootstrap-plan.")
     apply.add_argument("--ssh-key-file", type=Path)
     apply.add_argument("--vault-password-file", type=Path)
+    apply.add_argument("--managed-jenkins-vault-password-file", type=Path,
+                       help="Use a separate password file for the managed Jenkins Vault.")
+    actions_plan = commands.add_parser("provision-github-eks-plan", help="Plan EKS for an approved GitHub Actions workflow.")
+    actions_plan.add_argument("--project-config", type=Path, required=True)
+    actions_plan.add_argument("--run-dir", type=Path, required=True)
+    actions_apply = commands.add_parser("provision-github-eks-apply", help="Apply an approved GitHub Actions EKS plan.")
+    actions_apply.add_argument("--run-dir", type=Path, required=True)
+    actions_apply.add_argument("--approve-sha256", required=True)
+    kind_setup = commands.add_parser("provision-jenkins-kind", help="Create kind and connect it to an existing Jenkins job.")
+    kind_setup.add_argument("--project-config", type=Path, required=True)
+    kind_setup.add_argument("--run-dir", type=Path, required=True)
+    github_kind_setup = commands.add_parser("provision-github-kind", help="Create kind for an approved GitHub Actions workflow.")
+    github_kind_setup.add_argument("--project-config", type=Path, required=True)
+    github_kind_setup.add_argument("--run-dir", type=Path, required=True)
     args = parser.parse_args()
+
+    if args.command in {"provision-jenkins-kind", "provision-github-kind"}:
+        if args.command == "provision-jenkins-kind":
+            from infrapilot.jenkins_kind_setup import provision_kind
+        else:
+            from infrapilot.github_kind_setup import provision_kind
+
+        try:
+            state = provision_kind(args.project_config, args.run_dir)
+        except (OSError, ValueError, subprocess.SubprocessError) as error:
+            parser.exit(2, f"kind provisioning stopped: {error}\n")
+        print(json.dumps(state, indent=2))
+        return
+
+    if args.command in {"provision-github-eks-plan", "provision-github-eks-apply"}:
+        from infrapilot.github_eks_setup import apply_cluster, plan_cluster
+
+        try:
+            if args.command == "provision-github-eks-plan":
+                state = plan_cluster(args.project_config, args.run_dir)
+            else:
+                state = apply_cluster(args.run_dir, args.approve_sha256)
+        except (OSError, ValueError, subprocess.SubprocessError) as error:
+            parser.exit(2, f"EKS provisioning stopped: {error}\n")
+        print(json.dumps(state, indent=2))
+        return
 
     if args.command == "bootstrap-check-vault":
         from infrapilot.bootstrap_vault import runner_password_file, verify_bootstrap_vault
@@ -169,6 +221,9 @@ def main():
                 state = apply_plan(
                     args.run_dir, args.approve_sha256,
                     ssh_key_file=args.ssh_key_file, vault_password_file=args.vault_password_file,
+                    **({"approved_eks_sha256": args.approve_eks_sha256} if args.approve_eks_sha256 is not None else {}),
+                    **({"managed_jenkins_password_file": args.managed_jenkins_vault_password_file}
+                       if args.managed_jenkins_vault_password_file else {}),
                 )
         except subprocess.CalledProcessError as error:
             parser.exit(2, f"Ansible stopped with exit code {error.returncode}. See the playbook output.\n")
@@ -202,6 +257,7 @@ def main():
                     args.terraform_output, args.ansible_repo,
                     execute=args.execute, require_eks=args.require_eks, inventory=args.inventory, playbook=args.ansible_playbook,
                     ssh_key_file=args.ssh_key_file, vault_password_file=args.vault_password_file,
+                    token_output_file=args.jenkins_token_file,
                     **({"project_config": args.project_config} if args.project_config else {}),
                 )
         except subprocess.CalledProcessError as error:
@@ -226,31 +282,93 @@ def main():
             parser.exit(1)
         return
 
-    if args.command in {"worker-jenkins-kind", "worker-github-actions-kind", "worker-jenkins-eks"}:
+    if args.command in (*legacy_workers, *connected_workers):
         from infrapilot.automation import tick_preview, validate_configuration
 
-        github = eks = None
+        github = eks = jenkins_connection = None
         try:
-            if args.command == "worker-jenkins-eks":
-                from infrapilot.jenkins_eks import configuration as eks_configuration
+            if args.command in connected_workers:
+                from pydantic import ValidationError
 
-                eks = eks_configuration(
-                    args.bootstrap_run_dir, args.context, args.namespace, args.image_repository,
-                    **({"project_config": args.project_config} if args.project_config else {}),
+                from infrapilot.github_flow import EksConnection, configure_github_eks
+                from infrapilot.jenkins_eks import ExistingJenkinsConnection, configure_jenkins_kind
+
+                actions = args.command == "worker-github-actions-eks"
+                model = EksConnection if actions else ExistingJenkinsConnection
+                try:
+                    platform = model.model_validate_json(args.connection_config.read_bytes())
+                except ValidationError:
+                    parser.error("Use connection settings downloaded for this worker from Project Setup.")
+                verified = platform.namespace_uid and (
+                    platform.project_id and platform.workflow_repository and platform.workflow_sha if actions else platform.jenkins_url
                 )
+                if not verified:
+                    parser.error("Download verified connection settings from Project Setup.")
+                args.context, args.namespace = platform.context, platform.namespace
+                if actions:
+                    github, eks = configure_github_eks(platform)
+                    args.image_repository = github["image_repository"]
+                else:
+                    jenkins_connection = configure_jenkins_kind(platform)
+                    args.image_repository = platform.image_repository
+                if args.check_only:
+                    print("Verified the build provider and Kubernetes target. No preview was started.")
+                    return
+            elif args.command == "worker-jenkins-eks":
+                from infrapilot.jenkins_eks import ExistingPlatform, configuration as eks_configuration, configure_existing_platform
+
+                if args.connection_config is not None:
+                    if any((args.context, args.namespace, args.image_repository)):
+                        parser.error("--connection-config supplies the context, namespace and image repository.")
+                    from pydantic import ValidationError
+
+                    try:
+                        platform = ExistingPlatform.model_validate_json(args.connection_config.read_bytes())
+                    except ValidationError:
+                        parser.error("Use the existing-platform.json downloaded from Project Setup.")
+                    if not platform.jenkins_url or not platform.namespace_uid:
+                        parser.error("Download verified connection settings from Project Setup.")
+                    eks = configure_existing_platform(platform, project_config=args.project_config)
+                    args.context, args.namespace = platform.context, platform.namespace
+                    args.image_repository = platform.image_repository
+                else:
+                    if not all((args.context, args.namespace, args.image_repository)):
+                        parser.error("Provide --context, --namespace and --image-repository.")
+                    eks = eks_configuration(
+                        args.bootstrap_run_dir, args.context, args.namespace, args.image_repository,
+                        project_config=args.project_config, existing_cluster_arn=args.existing_cluster_arn,
+                    )
+                if args.check_only:
+                    print("Verified the Jenkins preview job and EKS namespace. No preview was started.")
+                    return
+            elif args.command == "worker-github-actions-kind":
+                from infrapilot.eks import validate_local_api
+                from infrapilot.github_flow import ReviewedKindConnection, configuration, configure_reviewed_github_kind
+
+                if args.connection_config:
+                    if any((args.context, args.namespace, args.image_repository, args.image_pull_secret)):
+                        parser.error("--connection-config already supplies the context, namespace, and registry settings.")
+                    connection = ReviewedKindConnection.model_validate_json(args.connection_config.read_bytes())
+                    args.context, args.namespace = connection.context, connection.namespace
+                    github = configure_reviewed_github_kind(connection)
+                    args.image_repository = github["image_repository"]
+                else:
+                    if not args.context or not args.namespace:
+                        parser.error("Provide --context and --namespace or select --connection-config.")
+                    validate_configuration(args.context, args.namespace)
+                    github = configuration(args.image_repository, args.image_pull_secret)
+                    validate_local_api(args.context)
+                if args.check_only:
+                    print("Verified the GitHub Actions kind worker configuration. No preview was started.")
+                    return
             else:
                 validate_configuration(args.context, args.namespace)
-            if args.command == "worker-github-actions-kind":
-                from infrapilot.eks import validate_local_api
-                from infrapilot.github_flow import configuration
-
-                github = configuration(args.image_repository, args.image_pull_secret)
-                validate_local_api(args.context)
         except (ValueError, OSError, subprocess.SubprocessError) as error:
             parser.error(str(error))
         while True:
             try:
-                tick_preview(args.context, args.namespace, args.image_repository, github=github, eks=eks)
+                options = {"jenkins": jenkins_connection} if jenkins_connection is not None else {}
+                tick_preview(args.context, args.namespace, args.image_repository, github=github, eks=eks, **options)
             except (ValueError, OSError, subprocess.SubprocessError) as error:
                 detail = str(error) if isinstance(error, ValueError) else type(error).__name__
                 parser.exit(2, f"Preview worker stopped: {detail}\n")
@@ -446,6 +564,7 @@ def main():
             "commit": args.commit,
             "expires_in_hours": args.expires_in_hours,
             "profile": args.profile,
+            **({"generated_workflow": True} if args.generated_workflow else {}),
         }
         request = Request(
             base_url + "/runs",

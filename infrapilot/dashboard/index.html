@@ -5,7 +5,7 @@
   <meta name="viewport" content="width=device-width, initial-scale=1">
   <title>Preview runs · InfraPilot</title>
   <link rel="stylesheet" href="/dashboard/assets/dashboard.css?v=source-picker-1">
-  <script defer src="/dashboard/assets/dashboard.js?v=app-shell-1"></script>
+  <script defer src="/dashboard/assets/dashboard.js?v=generated-workflow-kind-1"></script>
 </head>
 <body class="app-shell">
   <aside class="app-sidebar" aria-label="Main navigation">
@@ -37,6 +37,13 @@
         <summary>Create preview</summary>
         <form id="create-preview">
           <div class="create-fields">
+            <div id="github-workflow-field" hidden>
+              <label for="github-workflow-mode">Workflow source</label>
+              <select id="github-workflow-mode" name="github_workflow_mode" disabled>
+                <option value="approved">Approved catalog workflow</option>
+                <option value="generated">Generated workflow</option>
+              </select>
+            </div>
             <div id="repository-field" hidden>
               <label for="repository">Repository (owner/name)</label>
               <input id="repository" name="repository" required disabled maxlength="180"
@@ -54,8 +61,11 @@
             <div>
               <label for="profile">Workflow</label>
               <select id="profile" name="profile">
-                <option value="jenkins-kind">Jenkins to kind</option>
+                <option value="jenkins-kind">Jenkins to kind (catalog)</option>
+                <option value="jenkins-kind-connected">Jenkins to kind (connected job)</option>
+                <option value="jenkins-eks">Jenkins to EKS</option>
                 <option value="github-actions-kind">GitHub Actions to kind</option>
+                <option value="github-actions-eks">GitHub Actions to EKS</option>
                 <option value="local-preview">Local preview demo</option>
               </select>
             </div>

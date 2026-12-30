@@ -4,10 +4,14 @@
   <meta charset="utf-8">
   <meta name="viewport" content="width=device-width, initial-scale=1">
   <title>Set up a project · InfraPilot</title>
-  <link rel="stylesheet" href="/dashboard/assets/dashboard.css?v=jenkins-compatibility-1">
-  <script defer src="/dashboard/assets/onboarding.js?v=inventory-vault-1"></script>
-  <script defer src="/dashboard/assets/source-picker.js?v=vault-branch-path-1"></script>
-  <script defer src="/dashboard/assets/bootstrap-secrets.js?v=inventory-vault-1"></script>
+  <link rel="stylesheet" href="/dashboard/assets/dashboard.css?v=pair-confirmation-1">
+  <script defer src="/dashboard/assets/onboarding.js?v=github-kind-generated-1"></script>
+  <script defer src="/dashboard/assets/source-picker.js?v=handoff-scope-1"></script>
+  <script defer src="/dashboard/assets/bootstrap-secrets.js?v=jenkins-bot-1"></script>
+  <script defer src="/dashboard/assets/terraform-discovery.js?v=handoff-scope-1"></script>
+  <script defer src="/dashboard/assets/attached-eks.js?v=1"></script>
+  <script defer src="/dashboard/assets/terraform-handoff.js?v=3"></script>
+  <script defer src="/dashboard/assets/existing-platform.js?v=managed-pair-jenkins-1"></script>
 </head>
 <body class="app-shell onboarding-shell">
   <aside class="app-sidebar" aria-label="Main navigation">
@@ -36,18 +40,19 @@
       <div class="page-heading">
         <div>
           <h1>Set up <span id="heading-project-name">a project</span></h1>
-          <p>Create a portable Spring Boot preview platform. Review everything before anything is provisioned.</p>
+          <p>Choose how InfraPilot will prepare and run your previews.</p>
         </div>
       </div>
 
       <ol class="wizard-stepper" aria-label="Project setup progress">
         <li><button type="button" data-setup-step="0" aria-label="Application"><span>1</span><strong>Application</strong></button></li>
-        <li><button type="button" data-setup-step="1" aria-label="Platform"><span>2</span><strong>Platform</strong></button></li>
-        <li><button type="button" data-setup-step="2" aria-label="Delivery"><span>3</span><strong>Delivery</strong></button></li>
-        <li><button type="button" data-setup-step="3" aria-label="Review"><span>4</span><strong>Review</strong></button></li>
+        <li><button type="button" data-setup-step="1" aria-label="Setup choices"><span>2</span><strong>Setup choices</strong></button></li>
+        <li><button type="button" data-setup-step="2" aria-label="Platform"><span>3</span><strong>Platform</strong></button></li>
+        <li><button type="button" data-setup-step="3" aria-label="Build setup"><span>4</span><strong>Build setup</strong></button></li>
+        <li><button type="button" data-setup-step="4" aria-label="Review"><span>5</span><strong>Review</strong></button></li>
       </ol>
 
-      <div class="onboarding-grid">
+      <div class="onboarding-grid" id="setup-grid">
         <form id="onboarding-form" class="wizard-card" novalidate>
           <section class="wizard-step" data-setup-panel aria-labelledby="application-heading">
             <div class="step-heading">
@@ -71,7 +76,7 @@
             </div>
             <div class="wizard-fields wizard-fields-four">
               <div><label for="name">Project name</label><input id="name" name="name" required maxlength="24" placeholder="payments-api" autocomplete="off"></div>
-              <div><label for="repository">GitHub repository (owner/name)</label><input id="repository" list="application-repositories" name="repository" required maxlength="181" placeholder="company/payments-api" autocomplete="off" spellcheck="false"></div>
+              <div><label for="repository">GitHub repository (owner/name)</label><input id="repository" list="application-repositories" name="repository" required maxlength="180" pattern="[A-Za-z0-9_\-]+\/[A-Za-z0-9_.\-]+" placeholder="company/payments-api" autocomplete="off" spellcheck="false"></div>
               <div><label for="environment">Environment name</label><input id="environment" name="environment" required maxlength="20" value="preview" autocomplete="off"></div>
               <div><label for="duration">Default preview duration (hours)</label><input id="duration" name="duration" type="number" min="1" max="24" value="4" required></div>
             </div>
@@ -80,16 +85,140 @@
               <p class="field-help" role="status" data-picker-status></p>
               <datalist id="application-repositories"></datalist>
             </div>
-            <div class="preset-card">
-              <span class="preset-icon" data-icon="layers" aria-hidden="true"></span>
-              <div><strong>Java / Spring Boot</strong><p>Maven · port 8080 · <code>/actuator/health</code> · main branch</p></div>
+          </section>
+
+          <section class="wizard-step" data-setup-panel hidden aria-labelledby="setup-choices-heading">
+            <div class="step-heading">
+              <h2 id="setup-choices-heading" tabindex="-1">Setup choices</h2>
+              <p>Choose what to reuse, what builds the app and where the preview runs.</p>
             </div>
+            <fieldset class="setup-section setup-options">
+              <legend>Platform setup</legend>
+              <div class="source-mode-grid">
+                <label class="source-mode"><input type="radio" name="setup_path" value="connect" required>
+                  <span><strong>Use an existing platform</strong><small>Connect a build provider and a Kubernetes cluster.</small></span>
+                </label>
+                <label class="source-mode"><input type="radio" name="setup_path" value="provision" required>
+                  <span><strong>Provision a platform</strong><small>Set up infrastructure and configuration for previews.</small></span>
+                </label>
+              </div>
+            </fieldset>
+            <fieldset class="setup-section setup-options" id="build-provider-choices" hidden disabled>
+              <legend>Build provider</legend>
+              <div class="source-mode-grid">
+                <label class="source-mode"><input type="radio" name="build_provider" value="jenkins" required>
+                  <span><strong>Jenkins</strong><small>Build with a Jenkins pipeline job.</small></span>
+                </label>
+                <label class="source-mode"><input type="radio" name="build_provider" value="github-actions" required>
+                  <span><strong>GitHub Actions</strong><small>Build with a GitHub Actions workflow.</small></span>
+                </label>
+              </div>
+            </fieldset>
+            <fieldset class="setup-section setup-options" id="deployment-target-choices" hidden disabled>
+              <legend>Deployment target</legend>
+              <div class="source-mode-grid">
+                <label class="source-mode"><input type="radio" name="deployment_target" value="eks" required>
+                  <span><strong>EKS</strong><small>Deploy to a Kubernetes cluster on AWS.</small></span>
+                </label>
+                <label class="source-mode"><input type="radio" name="deployment_target" value="kind" required>
+                  <span><strong>kind</strong><small>Deploy to a local Kubernetes cluster.</small></span>
+                </label>
+              </div>
+            </fieldset>
           </section>
 
           <section class="wizard-step" data-setup-panel hidden aria-labelledby="platform-heading">
             <div class="step-heading">
               <h2 id="platform-heading" tabindex="-1">Platform</h2>
-              <p>Choose the infrastructure and configuration InfraPilot will use.</p>
+              <p data-provision-copy>Choose the infrastructure and configuration InfraPilot will use.</p>
+              <p data-connected-copy hidden>Choose the existing Kubernetes target for previews.</p>
+            </div>
+            <fieldset class="setup-section setup-branch" data-connected-only hidden disabled>
+              <h3 id="connection-target-heading">EKS target</h3>
+              <p class="field-help" id="eks-access-note">EKS access is required. InfraPilot uses the AWS session and kubeconfig available to the process running it.</p>
+              <details id="eks-access-help" class="advanced-settings">
+                <summary><strong>AWS and Kubernetes access</strong><span class="ui-chevron" aria-hidden="true"></span></summary>
+                <div class="setup-setting-group">
+                  <p class="field-help">Configure an AWS identity allowed to describe this cluster and a Kubernetes identity allowed to read the selected namespace and deploy and clean up previews there.</p>
+                  <p class="field-help">If you have no EKS context, use your team's AWS sign-in and run <code>aws eks update-kubeconfig --region REGION --name CLUSTER_NAME</code> on that machine, then load contexts again. The machine needs network access to the cluster API.</p>
+                </div>
+              </details>
+              <div id="eks-context-picker" class="inline-actions">
+                <button class="button subtle" type="button" id="load-eks-contexts">Load kubeconfig contexts</button>
+                <p class="field-help" id="eks-context-status" role="status"></p>
+              </div>
+              <div class="wizard-fields wizard-fields-two">
+                <div>
+                  <label for="connection-context">Kubeconfig context</label>
+                  <input id="connection-context" name="context" list="eks-context-options" maxlength="256"
+                         autocomplete="off" spellcheck="false" pattern="[^\x00-\x1f\x7f\-][^\x00-\x1f\x7f]*" required>
+                  <datalist id="eks-context-options"></datalist>
+                  <p class="field-help">Use a context available to the process running InfraPilot.</p>
+                </div>
+                <div>
+                  <label for="connection-cluster">EKS cluster ARN</label>
+                  <input id="connection-cluster" name="cluster_arn" maxlength="220" spellcheck="false" required
+                         pattern="arn:aws(?:-[a-z]+)*:eks:[a-z]{2}(?:-[a-z]+)+-[0-9]+:[0-9]{12}:cluster\/[A-Za-z0-9][A-Za-z0-9_\-]{0,99}"
+                         placeholder="arn:aws:eks:us-east-2:123456789012:cluster/example"
+                         title="Full EKS cluster ARN, including the region and account ID" aria-describedby="eks-arn-help">
+                  <p class="field-help" id="eks-arn-help">Use the full ARN, including the AWS region and account ID.</p>
+                </div>
+                <div>
+                  <label for="connection-namespace">Existing preview namespace</label>
+                  <input id="connection-namespace" name="namespace" value="infrapilot-preview" maxlength="63"
+                         autocomplete="off" spellcheck="false" pattern="[a-z0-9](?:[a-z0-9\-]{0,61}[a-z0-9])?" required>
+                </div>
+              </div>
+            </fieldset>
+            <fieldset class="setup-section setup-branch" data-kind-provision hidden disabled>
+              <legend>New kind cluster</legend>
+              <p>InfraPilot creates a local Kubernetes cluster on the worker host.</p>
+              <div class="wizard-fields wizard-fields-two">
+                <div><label for="jenkins_kind_name">Cluster name</label>
+                  <input id="jenkins_kind_name" name="jenkins_kind_name" maxlength="40" pattern="[a-z](?:[a-z0-9\-]*[a-z0-9])?" required>
+                </div>
+                <div><label for="jenkins_kind_namespace">Preview namespace</label>
+                  <input id="jenkins_kind_namespace" name="jenkins_kind_namespace" value="infrapilot-preview" maxlength="63"
+                         pattern="[a-z0-9](?:[a-z0-9\-]{0,61}[a-z0-9])?" required>
+                </div>
+              </div>
+            </fieldset>
+            <fieldset class="setup-section setup-branch" data-github-eks-provision hidden disabled>
+              <legend>New EKS cluster</legend>
+              <p>InfraPilot provisions the preview cluster and its network. GitHub Actions runs the app build.</p>
+              <div class="wizard-fields wizard-fields-two">
+                <div><label for="actions_eks_name">Cluster name</label>
+                  <input id="actions_eks_name" name="actions_eks_name" maxlength="50" required pattern="[A-Za-z][A-Za-z0-9_\-]{0,49}"></div>
+                <div><label for="actions_eks_account">AWS account ID</label>
+                  <input id="actions_eks_account" name="actions_eks_account" inputmode="numeric" maxlength="12" pattern="[0-9]{12}" required></div>
+                <div><label for="actions_eks_region">AWS region</label>
+                  <input id="actions_eks_region" name="actions_eks_region" maxlength="30" placeholder="us-east-2" required></div>
+                <div><label for="actions_eks_namespace">Preview namespace</label>
+                  <input id="actions_eks_namespace" name="actions_eks_namespace" value="infrapilot-preview" maxlength="63"
+                         pattern="[a-z0-9](?:[a-z0-9\-]{0,61}[a-z0-9])?" required></div>
+                <div><label for="actions_eks_cidrs">Allowed EKS API IPv4 CIDRs</label>
+                  <input id="actions_eks_cidrs" name="actions_eks_cidrs" placeholder="203.0.113.42/32" maxlength="220" required>
+                  <p class="field-help">Use the deployment runner’s public egress range. Separate multiple ranges with commas.</p></div>
+              </div>
+              <details class="advanced-settings">
+                <summary><strong>Worker nodes and optional IAM access</strong><span class="ui-chevron" aria-hidden="true"></span></summary>
+                <div class="wizard-fields wizard-fields-four">
+                  <div><label for="actions_eks_node_type">EC2 node type</label><input id="actions_eks_node_type" name="actions_eks_node_type" value="t3.medium" maxlength="32" required></div>
+                  <div><label for="actions_eks_minimum">Minimum nodes</label><input id="actions_eks_minimum" name="actions_eks_minimum" type="number" min="1" max="10" value="1" required></div>
+                  <div><label for="actions_eks_desired">Desired nodes</label><input id="actions_eks_desired" name="actions_eks_desired" type="number" min="1" max="10" value="2" required></div>
+                  <div><label for="actions_eks_maximum">Maximum nodes</label><input id="actions_eks_maximum" name="actions_eks_maximum" type="number" min="1" max="10" value="3" required></div>
+                </div>
+                <div class="wizard-fields wizard-fields-two">
+                  <div><label for="actions_eks_runner_role">Additional runner IAM role ARN</label>
+                    <input id="actions_eks_runner_role" name="actions_eks_runner_role" maxlength="210">
+                    <p class="field-help">Leave blank if the EKS creator is also the deployment runner.</p></div>
+                </div>
+              </details>
+            </fieldset>
+            <fieldset class="setup-branch" data-provision-only aria-label="Platform sources">
+            <div class="preset-card">
+              <span class="preset-icon" data-icon="layers" aria-hidden="true"></span>
+              <div><strong>Java / Spring Boot</strong><p>Maven · port 8080 · <code>/actuator/health</code> · main branch</p></div>
             </div>
 
             <section class="setup-section" aria-labelledby="terraform-source-heading">
@@ -124,6 +253,85 @@
                   </div>
                   <p class="field-help" role="status" data-picker-status>Load repositories to see likely matches first. You can also enter a repository, commit, and path manually.</p>
                 </div>
+                <div class="terraform-discovery" aria-labelledby="terraform-eks-heading">
+                  <div class="terraform-discovery-heading">
+                    <h4 id="terraform-eks-heading">EKS in this Terraform source</h4>
+                    <button class="button subtle" id="check-terraform-eks" type="button" disabled>Check for EKS</button>
+                  </div>
+                  <p id="terraform-eks-status" role="status">Choose the repository, commit and root to inspect.</p>
+                  <div id="terraform-eks-result" hidden>
+                    <ul id="terraform-eks-evidence" hidden></ul>
+                    <p class="field-help" id="terraform-eks-handoff"></p>
+                    <p class="field-help" id="terraform-eks-notes" hidden></p>
+                  </div>
+                </div>
+              </fieldset>
+
+              <fieldset class="subpanel setup-branch" aria-labelledby="preview-eks-source-heading">
+                <legend id="preview-eks-source-heading">EKS source for previews</legend>
+                <div class="source-mode-grid eks-source-choices">
+                  <label class="source-mode"><input type="radio" name="eks_source" value="terraform" checked required>
+                    <span><strong id="terraform-eks-choice-label">Use the generated EKS cluster</strong><small id="terraform-eks-choice-hint">Use EKS from the InfraPilot Terraform template.</small></span>
+                  </label>
+                  <label class="source-mode"><input type="radio" name="eks_source" value="attached" required>
+                    <span><strong>Connect to an existing EKS cluster</strong><small>Provision the hosts and use a cluster that is already running.</small></span>
+                  </label>
+                  <label class="source-mode"><input type="radio" name="eks_source" value="separate" required>
+                    <span><strong>Create a separate EKS cluster</strong><small>Keep this Terraform source for the platform hosts and plan a dedicated preview cluster.</small></span>
+                  </label>
+                </div>
+                <fieldset id="attached-eks-settings" class="setup-branch" aria-label="Existing EKS settings" hidden disabled>
+                  <div class="wizard-fields wizard-fields-two">
+                    <div><label for="attached_eks_context">Kubeconfig context</label>
+                      <input id="attached_eks_context" name="attached_eks_context" list="attached-eks-context-options" maxlength="256" required>
+                      <datalist id="attached-eks-context-options"></datalist>
+                    </div>
+                    <div><label for="attached_eks_arn">EKS cluster ARN</label>
+                      <input id="attached_eks_arn" name="attached_eks_arn" maxlength="220"
+                             pattern="arn:aws(?:-[a-z]+)*:eks:[a-z]{2}(?:-[a-z]+)+-[0-9]+:[0-9]{12}:cluster\/[A-Za-z0-9][A-Za-z0-9_\-]{0,99}" required>
+                    </div>
+                    <div><label for="attached_eks_namespace">Existing preview namespace</label>
+                      <input id="attached_eks_namespace" name="attached_eks_namespace" value="infrapilot-preview"
+                             pattern="[a-z0-9](?:[a-z0-9\-]{0,61}[a-z0-9])?" maxlength="63" required>
+                    </div>
+                  </div>
+                  <p class="field-help">Use the AWS identity and kubeconfig available to InfraPilot. The worker verifies cluster identity and preview namespace permissions again before bootstrap.</p>
+                  <div class="inline-actions">
+                    <button class="button subtle" id="load-attached-eks-contexts" type="button">Load kubeconfig contexts</button>
+                    <button class="button secondary" id="verify-attached-eks" type="button">Verify EKS connection</button>
+                    <p class="field-help" id="attached-eks-status" role="status"></p>
+                  </div>
+                </fieldset>
+                <fieldset id="separate-eks-settings" class="setup-branch" aria-label="Separate EKS settings" hidden disabled>
+                  <div class="wizard-fields wizard-fields-two">
+                    <div><label for="separate_eks_name">Cluster name</label>
+                      <input id="separate_eks_name" name="separate_eks_name" maxlength="50" pattern="[A-Za-z][A-Za-z0-9_\-]{0,49}" placeholder="Defaults to preview-project-environment">
+                    </div>
+                    <div><label for="separate_eks_account">AWS account ID</label>
+                      <input id="separate_eks_account" name="separate_eks_account" inputmode="numeric" pattern="[0-9]{12}" maxlength="12" required>
+                    </div>
+                    <div><label for="separate_eks_region">AWS region</label>
+                      <input id="separate_eks_region" name="separate_eks_region" maxlength="30" pattern="[a-z]{2}(?:-[a-z]+)+-[0-9]+" placeholder="us-east-2" required>
+                    </div>
+                    <div><label for="separate_eks_cidrs">Kubernetes API access CIDRs</label>
+                      <input id="separate_eks_cidrs" name="separate_eks_cidrs" maxlength="190" placeholder="203.0.113.10/32" required>
+                      <p class="field-help">Use the runner's public egress addresses in IPv4 CIDR form. Separate multiple entries with commas.</p>
+                    </div>
+                    <div><label for="separate_eks_node_type">Worker node instance type</label>
+                      <input id="separate_eks_node_type" name="separate_eks_node_type" maxlength="32" pattern="[a-z][a-z0-9\-]*\.[a-z0-9]+" value="t3.medium" required>
+                    </div>
+                    <div><label for="separate_eks_runner_role">Additional runner IAM role ARN (optional)</label>
+                      <input id="separate_eks_runner_role" name="separate_eks_runner_role" maxlength="210" placeholder="arn:aws:iam::123456789012:role/preview-runner">
+                      <p class="field-help">The cluster creator can administer the cluster. An additional role from the same account also receives cluster admin access.</p>
+                    </div>
+                  </div>
+                  <div class="wizard-fields wizard-fields-three">
+                    <div><label for="separate_eks_minimum">Minimum nodes</label><input type="number" id="separate_eks_minimum" name="separate_eks_minimum" value="1" min="1" max="10" required></div>
+                    <div><label for="separate_eks_desired">Desired nodes</label><input type="number" id="separate_eks_desired" name="separate_eks_desired" value="2" min="1" max="10" required></div>
+                    <div><label for="separate_eks_maximum">Maximum nodes</label><input type="number" id="separate_eks_maximum" name="separate_eks_maximum" value="3" min="1" max="10" required></div>
+                  </div>
+                  <p class="field-help">InfraPilot creates a dedicated VPC and saves a second plan. Bootstrap requires approval for both plans.</p>
+                </fieldset>
               </fieldset>
 
               <fieldset id="generated-terraform-fields" class="subpanel">
@@ -236,11 +444,14 @@
                   <input type="radio" name="ansible_mode" value="generate" checked>
                   <span><strong>Generate Ansible</strong><small>Create the bootstrap configuration.</small></span>
                 </label>
-                <label class="source-mode">
-                  <input type="radio" name="ansible_mode" value="existing">
+                <label class="source-mode" id="existing-ansible-choice" hidden>
+                  <input type="radio" name="ansible_mode" value="existing" disabled>
                   <span><strong>Use existing Ansible</strong><small>Select a repository, commit and playbook.</small></span>
                 </label>
               </div>
+
+              <p class="field-help" id="generated-ansible-help">When InfraPilot generates Terraform, it also generates the matching Ansible configuration.</p>
+              <p class="field-help" id="managed-host-check-help" hidden>After Terraform applies, InfraPilot checks SSH access and verifies that the mapped hosts run Amazon Linux 2023 on x86-64 before Ansible installs the roles.</p>
 
               <fieldset id="existing-ansible-fields" class="subpanel source-mode-ansible" hidden disabled>
                 <legend>Existing Ansible repository</legend>
@@ -249,7 +460,7 @@
                   <div><label for="ansible_commit">Pinned commit SHA</label><input id="ansible_commit" name="ansible_commit" required minlength="40" maxlength="40" spellcheck="false" autocomplete="off"></div>
                   <div><label for="ansible_directory">Root directory</label><input id="ansible_directory" list="ansible-roots" name="ansible_directory" value="." required maxlength="180"></div>
                 </div>
-                <p class="field-help">The playbook must accept the inventory variables InfraPilot gets from Terraform.</p>
+                <p class="field-help">Select the playbook to run after Terraform applies.</p>
                 <div class="picker" data-source-picker="ansible">
                   <datalist id="ansible-repositories"></datalist>
                   <datalist id="ansible-roots"></datalist>
@@ -266,7 +477,70 @@
                 </div>
               </fieldset>
             </section>
-            <section class="platform-vault" aria-labelledby="platform-vault-heading">
+
+            <fieldset id="terraform-handoff-section" class="setup-section setup-branch" aria-labelledby="handoff-heading" hidden disabled>
+              <legend id="handoff-heading">Terraform-to-Ansible handoff</legend>
+              <datalist id="handoff-output-options"></datalist>
+              <div id="managed-handoff-choice" class="wizard-fields wizard-fields-two" hidden>
+                <div><label for="handoff_mode">Outputs for generated Ansible</label>
+                  <select id="handoff_mode" name="handoff_mode">
+                    <option value="standard">Use the standard InfraPilot output</option>
+                    <option value="mapped">Map custom Terraform outputs</option>
+                  </select>
+                </div>
+              </div>
+              <fieldset id="existing-pair-fields" class="setup-branch" hidden disabled aria-label="Existing Ansible inventory">
+                <div class="wizard-fields wizard-fields-two">
+                  <div>
+                    <label for="pair_inventory">Inventory path</label>
+                    <input id="pair_inventory" name="pair_inventory" list="ansible-inventories" maxlength="180" placeholder="Use the inventory configured in ansible.cfg">
+                    <datalist id="ansible-inventories"></datalist>
+                    <p class="field-help">Enter a path within the Ansible root, or leave blank to use its configured inventory.</p>
+                  </div>
+                  <div>
+                    <label for="pair_inventory_mode">Host addresses</label>
+                    <select id="pair_inventory_mode" name="pair_inventory_mode">
+                      <option value="inventory">Resolve hosts from this inventory</option>
+                      <option value="mapped">Map Terraform outputs to inventory aliases</option>
+                    </select>
+                  </div>
+                </div>
+                <div id="pair-inventory-mapping" hidden>
+                  <label for="pair_inventory_map">Inventory host mappings</label>
+                  <textarea id="pair_inventory_map" name="pair_inventory_map" rows="4" maxlength="12000" placeholder="worker-east=worker_ips.0&#10;worker-west=worker_ips.1" disabled></textarea>
+                  <p class="field-help">Select a YAML inventory file. Enter one existing alias and non-sensitive output per line, such as <code>worker-east=worker_ips.0</code>.</p>
+                </div>
+                <div class="wizard-fields wizard-fields-two">
+                  <div id="pair-region-field"><label for="pair_region">AWS region output</label><input id="pair_region" name="pair_region" list="handoff-output-options" placeholder="aws_region" maxlength="180" required></div>
+                  <div id="pair-cluster-field"><label for="pair_cluster">EKS cluster name output</label><input id="pair_cluster" name="pair_cluster" list="handoff-output-options" placeholder="cluster_name" maxlength="180" required></div>
+                  <div><label for="pair_switch">Terraform EKS switch variable (optional)</label><input id="pair_switch" name="pair_switch" maxlength="100">
+                    <p class="field-help">Leave blank to use the Terraform source’s own settings.</p></div>
+                </div>
+                <label class="check-row">
+                  <input type="checkbox" id="pair_confirmed" name="pair_confirmed" required>
+                  <span>These Terraform and Ansible sources belong to the same platform.</span>
+                </label>
+              </fieldset>
+              <fieldset id="handoff-mapped-fields" class="setup-branch" hidden disabled aria-label="Terraform output mappings">
+                <p class="field-help" id="handoff-output-help">Enter a Terraform output name or path, such as <code>nodes.controller.public_ip</code> or <code>agent_ips.0</code>. Use non-sensitive outputs.</p>
+                <div class="wizard-fields wizard-fields-two">
+                  <div><label for="handoff_controller_public">Jenkins controller public IP output</label><input id="handoff_controller_public" name="handoff_controller_public" value="infrapilot_bootstrap.hosts.jenkins_controller.public_ip" list="handoff-output-options" maxlength="180" required></div>
+                  <div><label for="handoff_controller_private">Jenkins controller private IP output</label><input id="handoff_controller_private" name="handoff_controller_private" value="infrapilot_bootstrap.hosts.jenkins_controller.private_ip" list="handoff-output-options" maxlength="180" required></div>
+                  <div><label for="handoff_agent_public">Build agent public IP output</label><input id="handoff_agent_public" name="handoff_agent_public" value="infrapilot_bootstrap.hosts.build_agent.public_ip" list="handoff-output-options" maxlength="180" required></div>
+                  <div><label for="handoff_agent_private">Build agent private IP output</label><input id="handoff_agent_private" name="handoff_agent_private" value="infrapilot_bootstrap.hosts.build_agent.private_ip" list="handoff-output-options" maxlength="180" required></div>
+                  <div><label for="handoff_ops_public">Platform Ops public IP output</label><input id="handoff_ops_public" name="handoff_ops_public" value="infrapilot_bootstrap.hosts.platform_ops.public_ip" list="handoff-output-options" maxlength="180" required></div>
+                  <div><label for="handoff_ops_private">Platform Ops private IP output</label><input id="handoff_ops_private" name="handoff_ops_private" value="infrapilot_bootstrap.hosts.platform_ops.private_ip" list="handoff-output-options" maxlength="180" required></div>
+                  <div><label for="handoff_region">AWS region output</label><input id="handoff_region" name="handoff_region" value="infrapilot_bootstrap.aws_region" list="handoff-output-options" maxlength="180" required></div>
+                  <div><label for="handoff_cluster">EKS cluster name output</label><input id="handoff_cluster" name="handoff_cluster" value="infrapilot_bootstrap.eks.cluster_name" list="handoff-output-options" maxlength="180" required></div>
+                </div>
+                <div class="wizard-fields wizard-fields-two">
+                  <div><label for="handoff_switch">Terraform EKS switch variable (optional)</label><input id="handoff_switch" name="handoff_switch" value="enable_eks_runtime" maxlength="100">
+                    <p class="field-help">Clear this if the Terraform source controls its own EKS settings.</p>
+                  </div>
+                </div>
+              </fieldset>
+            </fieldset>
+            <fieldset class="platform-vault setup-branch" id="managed-vault-section" aria-labelledby="platform-vault-heading">
               <div class="vault-card-header">
                 <div>
                   <h3 id="platform-vault-heading">Ansible Vault access</h3>
@@ -333,14 +607,104 @@
                 <span class="vault-feedback-icon" aria-hidden="true"></span>
                 <div><strong data-vault-title></strong><p data-vault-detail></p></div>
               </div>
-            </section>
+            </fieldset>
+            </fieldset>
           </section>
 
           <section class="wizard-step" data-setup-panel hidden aria-labelledby="delivery-heading">
             <div class="step-heading">
-              <h2 id="delivery-heading" tabindex="-1">Delivery</h2>
-              <p>Choose the Jenkins pipeline, where it publishes and which checks it runs.</p>
+              <h2 id="delivery-heading" tabindex="-1">Build setup</h2>
+              <p data-provision-copy>Choose the Jenkins pipeline, where it publishes and which checks it runs.</p>
+              <p data-connected-copy hidden>Choose how InfraPilot will build the selected repository.</p>
             </div>
+            <fieldset class="setup-section setup-branch" data-connected-only data-jenkins-connection hidden disabled>
+              <h3>Jenkins job</h3>
+              <p id="pair-jenkins-connection-help">Use the Jenkins HTTPS connection configured on the machine running InfraPilot.</p>
+              <div id="playbook-jenkins-discovery" class="connection-card" hidden>
+                <div>
+                  <div class="wizard-fields wizard-fields-two">
+                    <div>
+                      <label for="pair_jenkins_mode">Jenkins setup in Ansible</label>
+                      <select id="pair_jenkins_mode" name="pair_jenkins_mode">
+                        <option value="playbook">Run the playbook as written</option>
+                        <option value="skip">Skip tagged Jenkins plays and use existing Jenkins</option>
+                        <option value="managed">Provision Jenkins with InfraPilot</option>
+                      </select>
+                    </div>
+                    <div id="pair-jenkins-skip-settings" hidden>
+                      <label for="pair_jenkins_skip_tag">Jenkins play tag</label>
+                      <input id="pair_jenkins_skip_tag" name="pair_jenkins_skip_tag" placeholder="jenkins_setup"
+                             maxlength="80" pattern="[A-Za-z_][A-Za-z0-9_\-]*" disabled required>
+                      <p class="field-help" id="pair-jenkins-skip-help">Use a tag on every play that configures Jenkins. The whole tagged play is skipped.</p>
+                    </div>
+                  </div>
+                  <fieldset id="pair-managed-jenkins" class="setup-branch" hidden disabled>
+                    <legend>New controller and build agent</legend>
+                    <p class="field-help">Choose two Amazon Linux 2023 x86-64 hosts from your Terraform outputs. The controller needs private SSH access to the build agent. The bundle includes a Jenkinsfile for the app’s main branch.</p>
+                    <div class="wizard-fields wizard-fields-two">
+                      <div><label for="managed_controller_output">Controller SSH address output</label>
+                        <input id="managed_controller_output" name="managed_controller_output" list="handoff-output-options" maxlength="180" required></div>
+                      <div><label for="managed_agent_output">Build agent SSH address output</label>
+                        <input id="managed_agent_output" name="managed_agent_output" list="handoff-output-options" maxlength="180" required></div>
+                      <div><label for="managed_agent_private_output">Build agent private address output</label>
+                        <input id="managed_agent_private_output" name="managed_agent_private_output" list="handoff-output-options" maxlength="180" required></div>
+                      <div><label for="managed_dockerhub_username">Docker Hub username</label>
+                        <input id="managed_dockerhub_username" name="managed_dockerhub_username" maxlength="80" required></div>
+                      <div><label for="managed_vault_file">Encrypted Vault path on the runner</label>
+                        <input id="managed_vault_file" name="managed_vault_file" placeholder="/home/operator/jenkins-vault.yml" maxlength="1024" required></div>
+                    </div>
+                    <p class="field-help">Vault keys required: <code>vault_jenkins_admin_password</code>, <code>vault_github_token</code>, and <code>vault_dockerhub_token</code>.</p>
+                  </fieldset>
+                  <h4>Jenkins in the selected playbook</h4>
+                  <p class="field-help" id="playbook-jenkins-status" role="status"></p>
+                  <div class="inline-actions" id="playbook-jenkins-jobs" hidden></div>
+                  <button class="button subtle" type="button" id="check-playbook-jenkins">Check playbook</button>
+                </div>
+              </div>
+              <div class="inline-actions">
+                <button class="button subtle" type="button" id="load-jenkins-jobs">Load Jenkins jobs</button>
+                <p class="field-help" id="jenkins-controller-status" role="status"></p>
+              </div>
+              <div class="wizard-fields wizard-fields-two">
+                <div>
+                  <label for="connection-job">Jenkins job path</label>
+                  <input id="connection-job" name="jenkins_job" list="jenkins-job-options" placeholder="team/payments-preview"
+                         maxlength="240" autocomplete="off" spellcheck="false"
+                         pattern="[A-Za-z0-9_\-][A-Za-z0-9_. \-]*(?:\/[A-Za-z0-9_\-][A-Za-z0-9_. \-]*)*"
+                         title="A job name or folder/job path" required>
+                  <datalist id="jenkins-job-options"></datalist>
+                  <p class="field-help" id="pair-jenkins-job-help">Include the folder path if the job is in a folder.</p>
+                </div>
+                <div>
+                  <label for="connection-image">Image repository the job publishes to</label>
+                  <input id="connection-image" name="image_repository" placeholder="docker.io/company/app"
+                         maxlength="400" autocomplete="off" spellcheck="false"
+                         pattern="[a-z0-9][a-z0-9.\-]*(?::[0-9]+)?(?:\/[a-z0-9]+(?:(?:[._]|__|-+)[a-z0-9]+)*)+"
+                         title="Image repository without a tag or digest" required>
+                  <p class="field-help" id="pair-jenkins-image-help">Enter the registry and repository without a tag or digest.</p>
+                </div>
+              </div>
+              <p class="field-help">The job must accept <code>GIT_COMMIT</code> and <code>INFRAPILOT_RUN_ID</code> and archive <code>infrapilot-build-report.json</code>.</p>
+            </fieldset>
+            <fieldset class="setup-section setup-branch" data-connected-only data-actions-connection hidden disabled>
+              <h3>GitHub Actions workflow</h3>
+              <div id="actions-eks-workflow-source" hidden>
+                <label for="actions_eks_workflow_mode">Workflow source</label>
+                <select id="actions_eks_workflow_mode" name="actions_eks_workflow_mode" disabled>
+                  <option value="approved">Use the approved workflow</option>
+                  <option value="generated">Generate a GitHub Actions workflow</option>
+                </select>
+              </div>
+              <p id="actions-eks-workflow-help">The app must be in the InfraPilot project catalog. Review checks the approved workflow revision using the GitHub CLI connection on this host.</p>
+              <div class="wizard-fields wizard-fields-two">
+                <div><label for="connection-pull-secret">Registry pull secret (optional)</label>
+                  <input id="connection-pull-secret" name="image_pull_secret" maxlength="63" autocomplete="off" spellcheck="false"
+                         pattern="[a-z0-9](?:[a-z0-9\-]{0,61}[a-z0-9])?" aria-describedby="pull-secret-help">
+                  <p class="field-help" id="pull-secret-help">For a private GHCR image, enter the pull secret name. Create the secret in the preview namespace before starting the worker.</p>
+                </div>
+              </div>
+            </fieldset>
+            <fieldset class="setup-branch" data-provision-only data-managed-build aria-label="Jenkins build settings">
             <section class="setup-section" aria-labelledby="delivery-pipeline-heading">
               <header class="setup-section-heading"><h3 id="delivery-pipeline-heading">Jenkins pipeline</h3></header>
               <div class="wizard-fields wizard-fields-two">
@@ -367,32 +731,29 @@
                 <button class="button subtle" id="inspect-jenkins-source" type="button">Refresh Jenkins settings</button>
                 <p id="jenkins-source-status" role="status"></p>
               </div>
-            <fieldset class="delivery-mapping" id="jenkins-generated-targets">
-              <legend class="setup-visually-hidden">Generated Jenkinsfile target</legend>
               <details class="advanced-settings" id="advanced-jenkins-targets">
                 <summary><strong>Advanced Jenkins settings</strong><span class="ui-chevron" aria-hidden="true"></span></summary>
                 <div class="advanced-body">
-                  <div class="wizard-fields wizard-fields-two">
-                    <div><label for="generated_pipeline_path">Preview Jenkinsfile path</label><input id="generated_pipeline_path" name="generated_pipeline_path" value="Jenkinsfile.infrapilot" maxlength="180" required></div>
-                    <div><label for="jenkins_agent_label">Jenkins build agent label</label><input id="jenkins_agent_label" name="jenkins_agent_label" value="build-agent" maxlength="80" required></div>
-                  </div>
-                  <p class="field-help">The default path is Jenkinsfile.infrapilot and the default agent label is build-agent. Change these only if your project needs an override.</p>
+                  <fieldset class="delivery-mapping setup-setting-group" id="jenkins-generated-targets">
+                    <legend class="setup-visually-hidden">Generated Jenkinsfile settings</legend>
+                    <div class="wizard-fields wizard-fields-two">
+                      <div><label for="generated_pipeline_path">Preview Jenkinsfile path</label><input id="generated_pipeline_path" name="generated_pipeline_path" value="Jenkinsfile.infrapilot" maxlength="180" required></div>
+                      <div hidden>
+                        <label for="jenkins_agent_label">Jenkins build agent label</label>
+                        <input id="jenkins_agent_label" name="jenkins_agent_label" value="build-agent" maxlength="80" disabled aria-describedby="jenkins-agent-help">
+                        <p class="field-help" id="jenkins-agent-help">Enter a label your selected Ansible role assigns to a Jenkins agent.</p>
+                      </div>
+                    </div>
+                  </fieldset>
+                  <fieldset class="delivery-mapping setup-setting-group" id="jenkins-bootstrap-settings">
+                    <legend class="setup-visually-hidden">Jenkins administration</legend>
+                    <div class="wizard-fields wizard-fields-two">
+                      <div><label for="jenkins_admin_username">Jenkins admin username</label><input id="jenkins_admin_username" name="jenkins_admin_username" value="admin" maxlength="80" required></div>
+                      <div><label for="jenkins_admin_password_variable">Admin password Vault variable</label><input id="jenkins_admin_password_variable" name="jenkins_admin_password_variable" value="vault_jenkins_admin_password" maxlength="100" required></div>
+                    </div>
+                  </fieldset>
                 </div>
               </details>
-            </fieldset>
-            <fieldset class="delivery-mapping" id="jenkins-bootstrap-settings">
-              <legend class="setup-visually-hidden">Jenkins administration</legend>
-              <details class="advanced-settings">
-                <summary><strong>Jenkins administration</strong><span class="ui-chevron" aria-hidden="true"></span></summary>
-                <div class="advanced-body">
-                  <div class="wizard-fields wizard-fields-two">
-                    <div><label for="jenkins_admin_username">Jenkins admin username</label><input id="jenkins_admin_username" name="jenkins_admin_username" value="admin" maxlength="80" required></div>
-                    <div><label for="jenkins_admin_password_variable">Admin password Vault variable</label><input id="jenkins_admin_password_variable" name="jenkins_admin_password_variable" value="vault_jenkins_admin_password" maxlength="100" required></div>
-                    <div><label for="jenkins_admin_api_variable">Admin API token Vault variable</label><input id="jenkins_admin_api_variable" name="jenkins_admin_api_variable" value="vault_jenkins_api_token" maxlength="100" required></div>
-                  </div>
-                </div>
-              </details>
-            </fieldset>
             <fieldset class="delivery-mapping" data-generated-pipeline-settings>
                 <legend class="setup-visually-hidden">GitHub checkout credential</legend>
                 <details class="advanced-settings">
@@ -581,10 +942,47 @@
                 </fieldset>
               </section>
             </fieldset>
+            </fieldset>
           </section>
 
       <section class="wizard-step" data-setup-panel hidden aria-labelledby="review-heading">
-      <h2 id="review-heading" tabindex="-1">Review and publish</h2>
+      <h2 id="review-heading" tabindex="-1">Review</h2>
+      <fieldset class="setup-branch" data-connected-only hidden disabled aria-label="Connection review">
+        <p>Verify the build provider and Kubernetes target before queuing a preview.</p>
+        <dl id="connection-review" class="review-list"></dl>
+        <ul id="connection-checks" class="connection-checks" aria-label="Connection checks" hidden></ul>
+        <button type="submit" class="button primary" id="validate-connection">Validate connection</button>
+        <p id="connection-status" role="status"></p>
+        <div id="connection-ready" hidden>
+          <p id="connection-next-instructions"></p>
+          <pre class="publish-diff"><code id="connection-worker-command"></code></pre>
+          <div class="inline-actions">
+            <button type="button" class="button secondary" id="download-connection">Download connection settings</button>
+            <a class="text-button" id="connection-preview-link" href="/dashboard">Open Preview runs</a>
+          </div>
+        </div>
+      </fieldset>
+      <fieldset class="setup-section setup-branch" data-kind-provision hidden disabled aria-label="kind setup review">
+        <h3>Review kind setup</h3>
+        <dl class="review-list" id="kind-setup-review"></dl>
+        <p>Download the bundle and run its provisioning command on the Linux or WSL worker host.</p>
+        <div class="inline-actions">
+          <button class="button secondary" type="button" id="verify-kind-setup">Verify Jenkins job</button>
+          <button class="button primary" type="submit" id="download-kind-setup">Download kind bundle</button>
+        </div>
+        <p id="kind-setup-status" role="status"></p>
+      </fieldset>
+      <fieldset class="setup-section setup-branch" data-github-eks-provision hidden disabled aria-label="GitHub Actions and EKS review">
+        <h3>Review GitHub Actions and EKS</h3>
+        <dl class="review-list" id="actions-eks-review"></dl>
+        <p>Download the bundle to create a saved Terraform plan. Review the plan and approve its SHA-256 before applying it.</p>
+        <div class="inline-actions">
+          <button class="button secondary" type="button" id="review-actions-eks">Verify workflow</button>
+          <button class="button primary" type="submit" id="download-actions-eks">Download EKS bundle</button>
+        </div>
+        <p id="actions-eks-status" role="status"></p>
+      </fieldset>
+      <fieldset class="setup-branch" data-provision-only aria-label="Review and publish">
       <dl class="review-list" id="review-summary"></dl>
       <div id="jenkinsfile-preview">
         <button class="button secondary" id="preview-jenkinsfile" type="button">Preview generated Jenkinsfile</button>
@@ -593,14 +991,15 @@
       </div>
       <p>Validate the handoff and review the proposed changes before publishing or downloading.</p>
       <h3>Validate setup</h3>
-      <p>Check the selected files with sample EC2 addresses before bootstrapping.</p>
+      <p id="managed-validation-copy">Check the selected files with sample EC2 addresses before bootstrapping.</p>
+      <p id="pair-validation-copy" hidden>Verify the selected files and declared outputs. Bootstrap checks the inventory connections before running the playbook.</p>
       <div class="wizard-fields wizard-fields-two" id="validation-target-fields">
         <div><label for="validation_target">Pipeline destination</label><select id="validation_target" name="validation_target">
           <option value="github">GitHub publication</option>
           <option value="bundle">Downloaded bundle</option>
         </select></div>
       </div>
-      <button class="button secondary" type="button" data-open-secrets>Test Ansible Vault access</button>
+      <button class="button secondary" id="review-vault-test" type="button" data-open-secrets>Test Ansible Vault access</button>
       <button id="validate-setup" type="button">Validate setup</button>
       <p id="validation-status" role="status"></p>
       <div id="validation-result"></div>
@@ -610,6 +1009,7 @@
       </div>
       <p id="onboarding-status" role="status"></p>
 
+      <fieldset id="managed-publishing" class="setup-branch" aria-label="Publishing controls">
       <h3>GitHub publishing review</h3>
       <p>Check the selected sources and proposed GitHub destinations using your GitHub CLI connection.</p>
       <div id="github-destinations">
@@ -632,6 +1032,8 @@
         <p id="publish-action-status" role="status"></p>
         <div id="publish-links"></div>
       </div>
+      </fieldset>
+      </fieldset>
       </section>
       <div class="step-footer">
         <button type="button" class="button secondary" id="setup-back">Back</button>

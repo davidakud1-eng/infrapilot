@@ -17,7 +17,7 @@ from infrapilot.github_connections import (
     GitHubSelection, connection_configs, github_environment, resolve_connection,
 )
 from infrapilot.onboarding import (
-    GITHUB_REPOSITORY, NAME, SLUG, SONAR_KEY, ExistingAnsible, ExistingPipelinePath, ExistingSource,
+    GITHUB_REPOSITORY, NAME, SLUG, SONAR_KEY, ExistingAnsible, ExistingPipelinePath, ExistingSource, validate_platform_sources,
 )
 
 PIPELINE_PATH = "Jenkinsfile.infrapilot"
@@ -31,6 +31,7 @@ class GitHubReviewRequest(BaseModel):
     github_owner: str | None = Field(default=None, pattern=r"^[A-Za-z0-9](?:[A-Za-z0-9-]{0,37}[A-Za-z0-9])?$")
     visibility: Literal["private", "public"] = "private"
     existing_terraform: ExistingSource | None = None
+    mapped_terraform: bool = False
     existing_ansible: ExistingAnsible | None = None
     existing_pipeline_path: ExistingPipelinePath | None = None
     generated_pipeline_path: ExistingPipelinePath | None = None
@@ -38,6 +39,7 @@ class GitHubReviewRequest(BaseModel):
 
     @model_validator(mode="after")
     def owner_for_new_repositories(self):
+        validate_platform_sources(self.existing_terraform, self.existing_ansible)
         if (self.existing_terraform is None or self.existing_ansible is None) and self.github_owner is None:
             raise ValueError("Enter the GitHub account or organization for the new repositories.")
         return self
@@ -151,7 +153,7 @@ def new_repository_checks(get, repository):
     return [unavailable(response, "Repository name availability")]
 
 
-def existing_source_checks(get, component, source):
+def existing_source_checks(get, component, source, *, mapped_terraform=False):
     repo = f"repos/{source.repository}"
     commit = get(f"{repo}/git/commits/{source.commit}")
     if commit.status != 200:
@@ -173,6 +175,14 @@ def existing_source_checks(get, component, source):
         item.get("path") for item in tree.data["tree"]
         if item.get("type") == "blob" and item.get("mode") in {"100644", "100755"}
     }
+    if component == "Terraform" and mapped_terraform:
+        if not any(
+            isinstance(path, str) and path.startswith(prefix) and "/" not in path.removeprefix(prefix)
+            and path.endswith((".tf", ".tf.json"))
+            for path in files
+        ):
+            return [check("blocked", "No Terraform configuration files were found directly in the selected root.")]
+        required = ()
     missing = [path for path in required if f"{prefix}{path}" not in files]
     if missing:
         return [check("blocked", f"Missing under the selected root: {', '.join(missing)}.")]
@@ -289,7 +299,7 @@ def review(request, get=get_from_github):
         if source is not None:
             entries.append({
                 "component": component, "action": "reuse", **source.model_dump(),
-                "checks": existing_source_checks(get, component, source),
+                "checks": existing_source_checks(get, component, source, mapped_terraform=request.mapped_terraform),
             })
         else:
             repository = f"{request.github_owner}/{request.name}-{suffix}"

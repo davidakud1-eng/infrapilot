@@ -10,6 +10,7 @@ from zipfile import ZipFile
 import hcl2
 from pydantic import ValidationError
 
+from infrapilot.github_onboarding import GitHubReviewRequest
 from infrapilot.onboarding import ANSIBLE_NOTES, TERRAFORM_NOTES, OnboardingRequest, ansible_files, bundle, project_comments, render_jenkinsfile, terraform_files
 from infrapilot.onboarding_aws import ami_options, aws_json, instance_type_options
 
@@ -65,6 +66,14 @@ class OnboardingInputTest(unittest.TestCase):
             with self.subTest(source=source), self.assertRaises(ValidationError):
                 OnboardingRequest.model_validate(missing_source)
 
+    def test_generated_terraform_rejects_existing_ansible_in_new_requests(self):
+        ansible = {"repository": "company/config", "commit": "b" * 40, "jenkins_job": "payments"}
+        with self.assertRaisesRegex(ValidationError, "Choose generated Ansible with generated Terraform"):
+            OnboardingRequest.model_validate({**self.settings, "existing_ansible": ansible})
+        with self.assertRaisesRegex(ValidationError, "Choose generated Ansible with generated Terraform"):
+            GitHubReviewRequest(name="payments", repository="company/payments", github_owner="company",
+                                existing_ansible=ansible)
+
     def test_generated_ansible_uses_selected_job_without_renaming_repository(self):
         from infrapilot.setup_validation import yaml_mapping
 
@@ -75,11 +84,36 @@ class OnboardingInputTest(unittest.TestCase):
             "inventory/hosts-dev.yml": b"",
             "playbooks/platform_ops.yml": b"",
             "roles/jenkins/defaults/main.yml": (
+                b'jenkins_admin_password: "{{ vault_jenkins_admin_password }}"\n'
+                b'jenkins_api_token: "{{ vault_jenkins_api_token }}"\n'
                 b'jenkins_pipeline_jobs:\n  - name: "original"\n'
                 b'# ==========================================================\n'
             ),
             "roles/jenkins/templates/jobs/pipeline-job.xml.j2": b"",
             "roles/jenkins/templates/casc/20-credentials.yaml.j2": b"",
+            "roles/jenkins/templates/plugins.txt.j2": b"configuration-as-code\nworkflow-aggregator\n",
+            "roles/jenkins/templates/casc/10-security.yaml.j2": (
+                b'        - id: "{{ jenkins_admin_username }}"\n'
+                b'          name: "{{ jenkins_admin_full_name }}"\n'
+                b'          password: "{{ jenkins_admin_password }}"\n'
+                b'  authorizationStrategy:\n    loggedInUsersCanDoAnything:\n      allowAnonymousRead: false\n'
+            ),
+            "roles/jenkins/tasks/jcasc.yml": b"  loop:\n    - 40-nodes.yaml.j2\n- name: Flush handlers\n",
+            "playbooks/jenkins_controller.yml": (
+                b"  gather_facts: true\n\n  roles:\n    - common\n"
+                b"    - name: Configure Jenkins with JCasC\n"
+                b"      ansible.builtin.include_role:\n"
+                b"        name: jenkins\n"
+                b"        tasks_from: jcasc.yml\n"
+                b"    - name: Provision Jenkins pipeline jobs\n"
+                b"      ansible.builtin.include_role:\n"
+                b"        name: jenkins\n"
+                b"        tasks_from: jobs.yml\n"
+                b"    - name: Verify Jenkins\n"
+                b"      ansible.builtin.include_role:\n"
+                b"        name: jenkins\n"
+                b"        tasks_from: verify.yml\n"
+            ),
         }
         with patch("infrapilot.onboarding.snapshot", return_value=fixture):
             files = ansible_files(Path("."), request)
@@ -89,6 +123,35 @@ class OnboardingInputTest(unittest.TestCase):
             "repository_url": "https://github.com/company/payments-api.git",
             "infrapilot_parameters": True,
         }])
+        self.assertNotIn(b"vault_jenkins_api_token", files["roles/jenkins/defaults/main.yml"])
+        self.assertIn(b"infrapilot_bot_username", files["roles/jenkins/defaults/main.yml"])
+        self.assertIn(b"role-strategy", files["roles/jenkins/templates/plugins.txt.j2"])
+        self.assertIn(b"job-dsl", files["roles/jenkins/templates/plugins.txt.j2"])
+        self.assertIn(b"junit", files["roles/jenkins/templates/plugins.txt.j2"])
+        self.assertIn(b"50-jobs.yaml.j2", files["roles/jenkins/tasks/jcasc.yml"])
+        self.assertIn(b"infrapilot-token.groovy.j2", files["roles/jenkins/tasks/jcasc.yml"])
+        self.assertNotIn(b"tasks_from: jobs.yml", files["playbooks/jenkins_controller.yml"])
+        self.assertIn(b"public: true", files["playbooks/jenkins_controller.yml"])
+        self.assertIn(b"infrapilot_token_destination", files["playbooks/jenkins_controller.yml"])
+        self.assertIn(b"pipelineJob", files["roles/jenkins/templates/casc/50-jobs.yaml.j2"])
+        hook = files["roles/jenkins/templates/infrapilot-token.groovy.j2"]
+        self.assertIn(b"generateNewToken", hook)
+        self.assertIn(b"StandardCopyOption.ATOMIC_MOVE", hook)
+        self.assertNotIn(b"revokeAllTokens", hook)
+        self.assertIn(b"already belongs to another job", files["roles/jenkins/templates/casc/50-jobs.yaml.j2"])
+        self.assertIn(b'"Job/Read", "Job/Build"', files["roles/jenkins/templates/casc/10-security.yaml.j2"])
+        self.assertNotIn(b"loggedInUsersCanDoAnything", files["roles/jenkins/templates/casc/10-security.yaml.j2"])
+        self.assertNotIn(b"/createItem", files["roles/jenkins/tasks/jobs.yml"])
+
+    def test_generated_template_does_not_require_a_pre_existing_api_token(self):
+        request = OnboardingRequest(
+            **self.settings, jenkins_admin_username="release-bot",
+            jenkins_admin_password_variable="custom_admin_password",
+            jenkins_admin_api_variable="legacy_token_reference",
+        )
+        self.assertIn("custom_admin_password", request.vault_variables)
+        self.assertNotIn("legacy_token_reference", request.vault_variables)
+        self.assertNotIn("vault_jenkins_api_token", request.vault_variables)
 
     def test_generated_job_requires_one_top_level_name(self):
         for name in ("folder/job", "name with spaces", "job?other=x", "../job"):

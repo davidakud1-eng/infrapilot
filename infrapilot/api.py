@@ -1,3 +1,5 @@
+import json
+import subprocess
 from pathlib import Path, PurePosixPath
 from typing import Annotated, Literal
 from urllib.parse import urlsplit
@@ -17,12 +19,23 @@ from infrapilot import catalog
 from infrapilot.ansible_sources import MissingCheckout
 from infrapilot.bootstrap_vault import MAX_VAULT_BASE64, VAULT_VARIABLE, decode_uploaded_vault, pinned_inventory_vault
 from infrapilot.db import connect
+from infrapilot.generated_github_workflow import generated_project
 from infrapilot.github_connections import ConnectionName, GitHubSelection, public_connections
+from infrapilot.github_flow import EksConnection, KindConnection, check_kind_connection, review_eks_connection
+from infrapilot.github_eks_setup import ActionsEKSSetup, review_setup, setup_bundle
+from infrapilot.github_kind_setup import (
+    GitHubKindSetup, review_kind_setup as review_github_kind_setup, setup_bundle as github_kind_bundle,
+)
 from infrapilot.github_sources import SourceChoicesRequest, discover_sources
 from infrapilot.github_onboarding import GitHubReviewRequest, app_file, check_existing_pipeline, get_from_github, read_release_settings, review, use_connection
 from infrapilot.github_publish import ConfirmedPublish, PublishRequest, prepare, publish
+from infrapilot.jenkins import list_jenkins_jobs
+from infrapilot.jenkins_kind_setup import JenkinsKindSetup, review_kind_setup, setup_bundle as jenkins_kind_bundle
+from infrapilot.jenkins_eks import (
+    ExistingJenkinsConnection, ExistingPlatform, configure_existing_platform, list_eks_contexts, review_existing_platform,
+)
 from infrapilot.onboarding import (
-    AWS_REGION, AWS_ZONE, GITHUB_REPOSITORY, JENKINS_JOB_PATH, SLUG, ExistingSource, ExistingPipelinePath, GitHubVault, OnboardingRequest, VaultFilePath, bundle, render_jenkinsfile, validate_aws_zones,
+    AWS_REGION, AWS_ZONE, GITHUB_REPOSITORY, JENKINS_JOB_PATH, SLUG, ExistingAnsible, ExistingSource, ExistingPipelinePath, GitHubVault, OnboardingRequest, VaultFilePath, bundle, render_jenkinsfile, validate_aws_zones,
 )
 from infrapilot.onboarding_aws import (
     AWS_PROFILE_NAME, STATE_BUCKET_NAME, ami_options, aws_profiles, enabled_regions,
@@ -30,7 +43,9 @@ from infrapilot.onboarding_aws import (
 )
 from infrapilot.jenkins_compatibility import ansible_contract, ansible_job_path_patch, existing_pipeline_contract, job_script_path
 from infrapilot.preview_access import NO_CACHE, read_preview
-from infrapilot.setup_validation import discover_jenkins_jobs, validate_setup
+from infrapilot.separate_eks import AttachedEKS
+from infrapilot.setup_validation import discover_jenkins_jobs, inspect_playbook_jenkins, validate_setup
+from infrapilot.terraform_discovery import TerraformDiscoveryRequest, discover_terraform
 from infrapilot.vault_wsl import check_vault_on_runner, discover_inventory_on_runner
 
 app = FastAPI(title="InfraPilot")
@@ -61,8 +76,9 @@ class PreviewRequest(BaseModel):
         default=None, max_length=180, pattern=r"^[A-Za-z0-9_-]+/[A-Za-z0-9_.-]+$"
     )
     project_id: str | None = Field(default=None, pattern=r"^[a-z0-9]+(?:-[a-z0-9]+)*$", max_length=80)
+    generated_workflow: bool = False
     commit: str = Field(pattern=r"^[0-9a-f]{40}$")
-    profile: Literal["local-preview", "jenkins-kind", "github-actions-kind", "jenkins-eks"] = "local-preview"
+    profile: Literal["local-preview", "jenkins-kind", "jenkins-kind-connected", "github-actions-kind", "github-actions-eks", "jenkins-eks"] = "local-preview"
     expires_in_hours: int = Field(default=8, ge=1, le=24)
 
 
@@ -93,6 +109,76 @@ def validate_onboarding_origin(request: Request):
     validate_browser_origin(request, required=True)
     if request.client is None or request.client.host not in {"127.0.0.1", "::1"}:
         raise HTTPException(403, "Open onboarding from the local InfraPilot host.")
+
+
+@app.post("/onboarding/check-existing-platform")
+def check_existing_platform(platform: ExistingPlatform, request: Request, response: Response):
+    validate_onboarding_origin(request)
+    try:
+        result = configure_existing_platform(platform)
+    except ValueError as error:
+        raise HTTPException(422, str(error)) from error
+    except (OSError, subprocess.SubprocessError) as error:
+        raise HTTPException(422, "Could not verify the Kubernetes namespace on the InfraPilot host.") from error
+    response.headers["Cache-Control"] = "no-store"
+    return platform.model_copy(update={
+        "jenkins_url": result["jenkins_url"], "namespace_uid": result["namespace_uid"],
+    })
+
+
+@app.post("/onboarding/existing-eks-contexts")
+def onboarding_eks_contexts(request: Request, response: Response):
+    validate_onboarding_origin(request)
+    response.headers["Cache-Control"] = "no-store"
+    try:
+        return list_eks_contexts()
+    except ValueError as error:
+        raise HTTPException(422, str(error)) from error
+
+
+@app.post("/onboarding/existing-jenkins-jobs")
+def onboarding_jenkins_jobs(request: Request, response: Response):
+    validate_onboarding_origin(request)
+    response.headers["Cache-Control"] = "no-store"
+    try:
+        return list_jenkins_jobs()
+    except json.JSONDecodeError as error:
+        raise HTTPException(422, "The configured Jenkins controller returned invalid job metadata.") from error
+    except ValueError as error:
+        raise HTTPException(422, str(error)) from error
+
+
+@app.post("/onboarding/review-existing-jenkins-eks")
+def onboarding_review_existing_jenkins_eks(platform: ExistingPlatform, request: Request, response: Response):
+    validate_onboarding_origin(request)
+    response.headers["Cache-Control"] = "no-store"
+    return review_existing_platform(platform)
+
+
+@app.post("/onboarding/review-existing-jenkins-kind")
+def onboarding_review_existing_jenkins_kind(platform: ExistingJenkinsConnection, request: Request, response: Response):
+    validate_onboarding_origin(request)
+    response.headers["Cache-Control"] = "no-store"
+    return review_existing_platform(platform)
+
+
+@app.post("/onboarding/review-existing-github-actions-eks")
+def onboarding_review_existing_github_eks(platform: EksConnection, request: Request, response: Response):
+    validate_onboarding_origin(request)
+    response.headers["Cache-Control"] = "no-store"
+    return review_eks_connection(platform)
+
+
+@app.post("/onboarding/check-github-actions-kind")
+def onboarding_check_github_actions_kind(connection: KindConnection, request: Request, response: Response):
+    validate_onboarding_origin(request)
+    response.headers["Cache-Control"] = "no-store"
+    try:
+        return check_kind_connection(connection)
+    except ValueError as error:
+        raise HTTPException(422, str(error)) from error
+    except (OSError, subprocess.SubprocessError) as error:
+        raise HTTPException(422, "Could not verify kind on the InfraPilot host. Check kubectl and the local cluster.") from error
 
 
 class InventoryVaultCheck(BaseModel):
@@ -290,6 +376,30 @@ def onboarding_source_choices(settings: SourceChoicesRequest, request: Request, 
     return result
 
 
+@app.post("/onboarding/terraform-discovery")
+def onboarding_terraform_discovery(settings: TerraformDiscoveryRequest, request: Request, response: Response):
+    validate_onboarding_origin(request)
+    response.headers["Cache-Control"] = "no-store"
+    try:
+        with use_connection(settings.github_connection):
+            return discover_terraform(settings.existing_terraform)
+    except ValueError as error:
+        raise HTTPException(422, str(error)) from error
+
+
+@app.post("/onboarding/check-attached-eks")
+def onboarding_check_attached_eks(settings: AttachedEKS, request: Request, response: Response):
+    validate_onboarding_origin(request)
+    response.headers["Cache-Control"] = "no-store"
+    try:
+        settings.verify_target()
+    except ValueError as error:
+        raise HTTPException(422, str(error)) from error
+    except (OSError, subprocess.SubprocessError) as error:
+        raise HTTPException(422, "Could not verify the selected namespace from the InfraPilot host.") from error
+    return {"status": "passed"}
+
+
 @app.post("/onboarding/release-settings")
 def onboarding_release_settings(
     request: Request, response: Response,
@@ -346,7 +456,7 @@ class JenkinsJobChoices(BaseModel):
     model_config = ConfigDict(extra="forbid", strict=True, str_strip_whitespace=True)
 
     repository: str = Field(max_length=181, pattern=GITHUB_REPOSITORY)
-    existing_ansible: ExistingSource
+    existing_ansible: ExistingAnsible
     github_connection: GitHubSelection | None = None
 
 
@@ -355,11 +465,14 @@ def onboarding_jenkins_job_choices(settings: JenkinsJobChoices, request: Request
     validate_onboarding_origin(request)
     try:
         with use_connection(settings.github_connection):
-            jobs = discover_jenkins_jobs(settings.existing_ansible, settings.repository)
+            if settings.existing_ansible.playbook is not None:
+                result = inspect_playbook_jenkins(settings.existing_ansible, settings.repository)
+            else:
+                result = {"jobs": discover_jenkins_jobs(settings.existing_ansible, settings.repository)}
     except ValueError as error:
         raise HTTPException(422, str(error)) from error
     response.headers["Cache-Control"] = "no-store"
-    return {"jobs": jobs}
+    return result
 
 
 class PipelineCompatibilityRequest(BaseModel):
@@ -422,7 +535,7 @@ def onboarding_validate(request: OnboardingRequest, http_request: Request, respo
                         target: Literal["github", "bundle"] = "github"):
     validate_onboarding_origin(http_request)
     try:
-        if request.existing_pipeline_path:
+        if request.existing_pipeline_path or (request.existing_pair and request.github_connection):
             with use_connection(request.github_connection):
                 checks = validate_setup(request, target)
         else:
@@ -433,10 +546,83 @@ def onboarding_validate(request: OnboardingRequest, http_request: Request, respo
     return {"target": target, "checks": checks}
 
 
+@app.post("/onboarding/review-github-kind-setup")
+def onboarding_review_github_kind_setup(settings: GitHubKindSetup, request: Request, response: Response):
+    validate_onboarding_origin(request)
+    response.headers["Cache-Control"] = "no-store"
+    try:
+        _, workflow = review_github_kind_setup(settings)
+        return {"workflow": workflow}
+    except ValueError as error:
+        raise HTTPException(422, str(error)) from error
+
+
+@app.post("/onboarding/github-kind-bundle")
+def onboarding_github_kind_bundle(settings: GitHubKindSetup, request: Request):
+    validate_onboarding_origin(request)
+    try:
+        content = github_kind_bundle(settings)
+    except ValueError as error:
+        raise HTTPException(422, str(error)) from error
+    return Response(content, media_type="application/zip", headers={
+        "Content-Disposition": f'attachment; filename="{settings.cluster_name}-github-actions-kind.zip"',
+        "Cache-Control": "no-store",
+    })
+
+
+@app.post("/onboarding/review-jenkins-kind-setup")
+def onboarding_review_jenkins_kind_setup(settings: JenkinsKindSetup, request: Request, response: Response):
+    validate_onboarding_origin(request)
+    response.headers["Cache-Control"] = "no-store"
+    try:
+        return review_kind_setup(settings)
+    except ValueError as error:
+        raise HTTPException(422, str(error)) from error
+
+
+@app.post("/onboarding/jenkins-kind-bundle")
+def onboarding_jenkins_kind_bundle(settings: JenkinsKindSetup, request: Request):
+    validate_onboarding_origin(request)
+    try:
+        content = jenkins_kind_bundle(settings)
+    except ValueError as error:
+        raise HTTPException(422, str(error)) from error
+    return Response(content, media_type="application/zip", headers={
+        "Content-Disposition": f'attachment; filename="{settings.cluster_name}-jenkins-kind.zip"',
+        "Cache-Control": "no-store",
+    })
+
+
+@app.post("/onboarding/review-github-eks-setup")
+def onboarding_review_github_eks_setup(settings: ActionsEKSSetup, request: Request, response: Response):
+    validate_onboarding_origin(request)
+    response.headers["Cache-Control"] = "no-store"
+    try:
+        _, workflow = review_setup(settings)
+        return {"workflow": workflow, "cluster": settings.cluster, "namespace": settings.namespace}
+    except ValueError as error:
+        raise HTTPException(422, str(error)) from error
+
+
+@app.post("/onboarding/github-eks-bundle")
+def onboarding_github_eks_bundle(settings: ActionsEKSSetup, request: Request):
+    validate_onboarding_origin(request)
+    try:
+        content = setup_bundle(settings)
+    except ValueError as error:
+        raise HTTPException(422, str(error)) from error
+    return Response(content, media_type="application/zip", headers={
+        "Content-Disposition": f'attachment; filename="{settings.cluster.cluster_name}-github-eks.zip"',
+        "Cache-Control": "no-store",
+    })
+
+
 @app.post("/onboarding/jenkinsfile-preview")
 def onboarding_jenkinsfile_preview(settings: OnboardingRequest, request: Request):
     validate_onboarding_origin(request)
     try:
+        if settings.existing_pair:
+            raise ValueError("The existing pair uses the selected Jenkins job.")
         script = render_jenkinsfile(settings)
     except ValueError as error:
         raise HTTPException(422, str(error)) from error
@@ -484,7 +670,7 @@ def list_projects():
     return [
         {
             "id": key, "name": project.name, "profile": f"{project.provider}-kind",
-            "profiles": [f"{project.provider}-kind"] + (["jenkins-kind"] if project.jenkins else []),
+            "profiles": [f"{project.provider}-kind", f"{project.provider}-eks"] + (["jenkins-kind"] if project.jenkins else []),
         }
         for key, project in catalog.projects().items()
     ]
@@ -498,12 +684,22 @@ def submit(
     key: Annotated[str, Header(alias="Idempotency-Key", min_length=1, max_length=128)],
 ):
     validate_browser_origin(http_request)
-    if request.profile == "jenkins-eks" and (
+    if request.profile in {"jenkins-eks", "github-actions-eks", "jenkins-kind-connected"} and (
         http_request.client is None or http_request.client.host not in {"127.0.0.1", "::1"}
     ):
-        raise HTTPException(403, "Submit EKS previews from the local InfraPilot host.")
-    payload = request.model_dump(exclude={"project_id"})
-    if request.profile == "github-actions-kind" or (
+        raise HTTPException(403, "Submit connected previews from the local InfraPilot host.")
+    payload = request.model_dump(exclude={"project_id", "generated_workflow"})
+    if request.generated_workflow:
+        if request.profile not in {"github-actions-eks", "github-actions-kind"} or not request.repository or request.project_id:
+            raise HTTPException(422, "Choose a GitHub Actions preview and provide the repository for a generated workflow.")
+        try:
+            project_id, project = generated_project(request.repository)
+        except ValueError as error:
+            raise HTTPException(422, str(error)) from error
+        payload.update(repository=project["repository"], project_id=project_id, project=project)
+        if request.profile == "github-actions-kind":
+            payload["generated_workflow"] = True
+    elif request.profile in {"github-actions-kind", "github-actions-eks"} or (
         request.profile == "jenkins-kind" and request.project_id is not None
     ):
         if http_request.client is None or http_request.client.host not in {"127.0.0.1", "::1"}:
@@ -514,8 +710,8 @@ def submit(
             raise HTTPException(422, str(error)) from error
         if request.repository is not None and request.repository != project["repository"]:
             raise HTTPException(422, "The repository must match the selected project.")
-        if request.project_id is not None:
-            payload.update(project_id=request.project_id, project=project)
+        if request.project_id is not None or request.profile == "github-actions-eks":
+            payload.update(project_id=request.project_id or catalog.DEFAULT_PROJECT, project=project)
         payload["repository"] = project["repository"]
     elif request.project_id is not None or request.repository is None:
         raise HTTPException(422, "Provide a repository for this workflow.")

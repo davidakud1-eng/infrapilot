@@ -10,6 +10,7 @@ from pydantic import BaseModel, ConfigDict, Field, model_validator
 
 from infrapilot.ansible_sources import BOOTSTRAP_PLAYBOOK, PLAYBOOK_PATH
 from infrapilot.bootstrap_vault import MAX_VAULT_BASE64, validate_encrypted_vault
+from infrapilot.existing_pair import INVENTORY_PATH
 from infrapilot.github_connections import GitHubLogin, GitHubSelection
 from infrapilot.github_onboarding import get_from_github, request_github
 from infrapilot.onboarding import GITHUB_REPOSITORY, PIPELINE_FILE
@@ -24,6 +25,7 @@ class SourceChoicesRequest(BaseModel):
     component: Literal["application", "terraform", "ansible", "jenkins", "vault"]
     repository: str | None = Field(default=None, max_length=181, pattern=GITHUB_REPOSITORY)
     commit: str | None = Field(default=None, pattern=COMMIT)
+    existing_pair: bool = False
     page: int = Field(default=1, ge=1, le=100)
     github_connection: GitHubSelection | None = None
     owner: GitHubLogin | None = None
@@ -66,7 +68,7 @@ def repository_tree(request, get):
     }
 
 
-def source_paths(component, files):
+def source_paths(component, files, *, existing_pair=False):
     if component == "jenkins":
         return {"paths": sorted(
             path for path in files if len(path) <= 180 and re.fullmatch(PIPELINE_FILE, path)
@@ -74,9 +76,45 @@ def source_paths(component, files):
         )}
 
     if component == "terraform":
-        marker, required = "outputs.tf", ("variables.tf",)
-    else:
-        marker, required = "ansible.cfg", ("inventory/hosts-dev.yml", "inventory/hosts-prod.yml")
+        directories = {
+            str(PurePosixPath(path).parent) for path in files
+            if len(path) <= 200 and re.fullmatch(PIPELINE_FILE, path)
+            and PurePosixPath(path).name in {"main.tf", "main.tf.json", "outputs.tf"}
+        }
+
+        def standard(directory):
+            prefix = "" if directory == "." else directory + "/"
+            return {prefix + "outputs.tf", prefix + "variables.tf"} <= files
+
+        return {"roots": [
+            {"directory": directory}
+            for directory in sorted(directories, key=lambda value: (not standard(value), value))
+            if len(directory) <= 180 and (
+                standard(directory)
+                or str(PurePosixPath(directory) / "main.tf") in files
+                or str(PurePosixPath(directory) / "main.tf.json") in files
+            )
+        ]}
+
+    if existing_pair:
+        roots = {str(PurePosixPath(path).parent) for path in files if path.rsplit("/", 1)[-1] == "ansible.cfg"}
+        for path in files:
+            parts = PurePosixPath(path).parts
+            if re.fullmatch(PLAYBOOK_PATH, path) and "playbooks" in parts[:-1]:
+                roots.add(str(PurePosixPath(*parts[:parts.index("playbooks")])))
+        choices = []
+        for directory in sorted(roots or {"."}):
+            prefix = "" if directory == "." else directory + "/"
+            paths = {path.removeprefix(prefix) for path in files if path.startswith(prefix)}
+            playbooks = sorted(path for path in paths if len(path) <= 180 and re.fullmatch(PLAYBOOK_PATH, path)
+                               and ("/" not in path or path.startswith("playbooks/")))
+            inventories = sorted(path for path in paths if len(path) <= 180 and re.fullmatch(INVENTORY_PATH, path) and (
+                path.startswith(("inventory/", "inventories/")) or PurePosixPath(path).stem == "hosts"
+            ))
+            choices.append({"directory": directory, "playbooks": playbooks, "inventories": inventories})
+        return {"roots": choices}
+
+    marker, required = "ansible.cfg", ("inventory/hosts-dev.yml",)
     roots = []
     for path in sorted(files):
         parent, _, name = path.rpartition("/")
@@ -134,7 +172,7 @@ def discover_sources(request, *, get=get_from_github, get_list=request_github):
         files = repository_tree(request, get)
         if request.component == "vault":
             return vault_paths(request, files, get)
-        return source_paths(request.component, files)
+        return source_paths(request.component, files, existing_pair=request.existing_pair and request.component == "ansible")
     if request.action == "repositories":
         endpoint = "user/repos?sort=full_name&direction=asc&"
         if request.component == "vault":

@@ -47,6 +47,8 @@ class BootstrapFlowTest(unittest.TestCase):
             raise ValueError("Terraform failed")
         if stage == "plan":
             (directory / "platform.tfplan").write_bytes(b"approved plan")
+        if stage == "show":
+            return b'{"output_changes":{"infrapilot_bootstrap":{"after_unknown":true}}}'
         if stage == "output":
             self.assertEqual(args, ("-json", "infrapilot_bootstrap"))
             return FIXTURE.read_bytes()
@@ -75,6 +77,53 @@ class BootstrapFlowTest(unittest.TestCase):
         self.assertEqual(self.events, ["init", "plan", "apply", "output", "ansible", "jenkins"])
         flow.apply_plan(self.run, digest)
         self.assertEqual(len(self.events), 6)
+
+    def test_existing_terraform_to_generated_ansible_resumes_after_failed_host_check(self):
+        config = self.root / "project.json"
+        config.write_text(json.dumps({"platform_sources": {
+            "terraform": {"mode": "existing", "repository": "example/infra", "commit": "a" * 40, "directory": "."},
+            "ansible": {"mode": "generate"},
+        }}))
+        with patch.object(flow, "verify_selected_root") as verify:
+            plan = flow.create_plan(
+                self.root, self.root, self.run, workspace="default", backend_config=None,
+                enable_eks=True, project_config=config,
+            )
+        verify.assert_called_once()
+        self.assertTrue(plan["check_managed_hosts"])
+        self.assertEqual(self.events, ["init", "plan", "show"])
+
+        def check_hosts(*args, **kwargs):
+            self.assertTrue(kwargs["check_managed_hosts"])
+            raise ValueError("Host compatibility check failed.")
+
+        with patch.object(flow, "run_playbook", side_effect=check_hosts):
+            with self.assertRaisesRegex(ValueError, "Host compatibility check failed"):
+                flow.apply_plan(self.run, plan["plan_sha256"])
+        self.assertEqual(self.events, ["init", "plan", "show", "apply", "output"])
+        checkpoint = json.loads((self.run / "bootstrap.json").read_text())
+        self.assertEqual(checkpoint["stage"], "terraform_applied")
+        self.assertEqual(flow.apply_plan(self.run, plan["plan_sha256"])["stage"], "ready")
+        self.assertEqual(self.events.count("apply"), 1)
+        self.assertTrue(flow.run_playbook.call_args.kwargs["check_managed_hosts"])
+
+    def test_generated_template_exports_the_token_with_the_bootstrap_run(self):
+        template = self.root / "roles/jenkins/templates/infrapilot-token.groovy.j2"
+        template.parent.mkdir(parents=True, exist_ok=True)
+        template.write_text("groovy: []\n", encoding="utf-8")
+        digest = self.plan()
+
+        def playbook(output, checkout, **kwargs):
+            self.events.append("ansible")
+            token_file = kwargs["token_output_file"]
+            token_file.write_text("generated-token\n", encoding="utf-8")
+            token_file.chmod(0o600)
+
+        with patch.object(flow, "run_playbook", side_effect=playbook):
+            result = flow.apply_plan(self.run, digest)
+        token_file = self.run / "jenkins-api-token"
+        self.assertEqual(result["jenkins_token_file"], str(token_file))
+        self.assertEqual(token_file.stat().st_mode & 0o777, 0o600)
 
     def test_plan_uses_selected_playbook_after_apply(self):
         playbook = "playbooks/preview.yml"

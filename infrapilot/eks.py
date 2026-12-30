@@ -16,12 +16,14 @@ from infrapilot.preview import command, lock_run, namespace_uid, record_result
 CHART = Path(__file__).parent / "eks_chart"
 
 
-def accepted_build(evidence, image_repository, kind_ci=False, *, provider="jenkins", approved_policy=None):
+def accepted_build(evidence, image_repository, kind_ci=False, *, provider="jenkins", approved_policy=None,
+                   allow_release_report=False):
     if not evidence or evidence.get("provenance", {}).get("source") != f"{provider}-api":
         raise ValueError(f"Deployment requires verified {provider} evidence.")
     report = parse_jenkins_report(evidence["report"])
-    if report.policy != (f"local-{provider}" if kind_ci else None):
-        raise ValueError("Build report policy does not match this deployment target.")
+    expected_policy = f"local-{provider}" if kind_ci or provider == "github-actions" else None
+    if report.policy != expected_policy and not (allow_release_report and report.policy is None):
+        raise ValueError("Build report policy does not match this preview workflow.")
     if report.provider != provider or not evaluate(report, approved_policy)["eligible"]:
         raise ValueError("Deployment requires passing build evidence from the selected provider.")
     if report.image.split("@", 1)[0] != image_repository:
@@ -37,8 +39,8 @@ def deploy_eks(
     validate_target(context, namespace)
     if kind_ci != context.startswith("kind-"):
         raise ValueError("Use a kind context for local CI or an approved EKS context for cloud deployment.")
-    if provider != "jenkins" and (provider != "github-actions" or not kind_ci):
-        raise ValueError("GitHub Actions deployment requires a kind target.")
+    if provider not in {"jenkins", "github-actions"}:
+        raise ValueError("Choose Jenkins or GitHub Actions for a CI preview.")
     if image_pull_secret is not None:
         if provider != "github-actions":
             raise ValueError("A registry pull secret can only be selected for this GitHub Actions workflow.")
@@ -49,7 +51,7 @@ def deploy_eks(
         lock_run(conn, run_id)
         row = conn.execute(
             """
-            SELECT runs.request->>'profile' AS profile, runs.plan, ci_evidence.evidence,
+            SELECT runs.request->>'profile' AS profile, runs.plan, runs.automation, ci_evidence.evidence,
                    jenkins_submissions.job_url, jenkins_submissions.queue_state,
                    jenkins_submissions.build_number
             FROM runs LEFT JOIN ci_evidence ON ci_evidence.run_id = runs.id
@@ -60,17 +62,36 @@ def deploy_eks(
         report = accepted_build(
             row["evidence"] if row else None, image_repository, kind_ci, provider=provider,
             approved_policy=(row.get("plan") or {}).get("release_policy") if row and not kind_ci else None,
+            **({"allow_release_report": True} if row and row["profile"] == "jenkins-kind-connected" else {}),
         )
         if report.schema_version == 2 and report.run_id != str(run_id):
             raise ValueError("The build report belongs to another preview run.")
-        if row["profile"] == "jenkins-eks":
+        if row["profile"] in {"jenkins-eks", "jenkins-kind-connected"}:
             provenance = row["evidence"]["provenance"]
             if (
-                kind_ci or not approved_jenkins_job or approved_jenkins_job != row["job_url"]
+                kind_ci != (row["profile"] == "jenkins-kind-connected")
+                or not approved_jenkins_job or approved_jenkins_job != row["job_url"]
                 or row["queue_state"] != "assigned" or str(row["build_number"]) != report.build_id
                 or provenance.get("build_url") != f"{approved_jenkins_job}/{report.build_id}/"
             ):
-                raise ValueError("EKS automation requires evidence from the Jenkins build assigned to this run.")
+                raise ValueError("Connected Jenkins previews require evidence from the build assigned to this run.")
+        if row["profile"] == "github-actions-eks" or (provider == "github-actions" and not kind_ci):
+            automation = row.get("automation") or {}
+            target = automation.get("target") or {}
+            build_id = automation.get("github_run_id")
+            provenance = row["evidence"]["provenance"]
+            if (
+                row["profile"] != "github-actions-eks" or provider != "github-actions" or kind_ci
+                or not expected_namespace_uid
+                or (context, namespace, image_repository, expected_namespace_uid) != (
+                    target.get("context"), target.get("namespace"), target.get("image_repository"), target.get("namespace_uid"),
+                )
+                or type(build_id) is not int
+                or not report.build_id.startswith(f"{build_id}:") or not target.get("workflow_sha")
+                or provenance.get("workflow_sha") != target["workflow_sha"]
+                or provenance.get("build_url") != f"https://github.com/{target.get('repository')}/actions/runs/{build_id}/attempts/{report.build_id.split(':', 1)[-1]}"
+            ):
+                raise ValueError("EKS deployment requires the verified GitHub Actions build assigned to this run.")
         if kind_ci:
             validate_local_api(context)
         helm_values = (
@@ -90,7 +111,7 @@ def deploy_eks(
             helm_values += ("--set-string", f"imagePullSecret={image_pull_secret}")
         actual_namespace_uid = namespace_uid(context, namespace)
         if expected_namespace_uid is not None and actual_namespace_uid != expected_namespace_uid:
-            raise ValueError("The EKS namespace identity changed before deployment.")
+            raise ValueError("The Kubernetes namespace identity changed before deployment.")
         target = {
             "profile": "kind-ci" if kind_ci else "eks-java", "context": context, "namespace": namespace,
             "release": release, "image": report.image, "health_path": health_path,
@@ -126,9 +147,10 @@ def deploy_eks(
     return target
 
 
-def validate_local_api(context):
+def validate_local_api(context, *, kubeconfig=None):
+    config_args = ("--kubeconfig", kubeconfig) if kubeconfig else ()
     server = command(
-        "kubectl", "--context", context, "config", "view", "--minify",
+        "kubectl", *config_args, "--context", context, "config", "view", "--minify",
         "-o", "jsonpath={.clusters[0].cluster.server}", timeout=10,
     )
     endpoint = urlsplit(server.strip())

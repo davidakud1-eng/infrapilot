@@ -1,0 +1,42 @@
+---
+- name: Check that the selected Jenkins controller is dedicated to this job
+  hosts: jenkins
+  gather_facts: false
+  become: true
+  become_flags: -n
+  any_errors_fatal: true
+  tasks:
+    - name: Check for an existing Jenkins installation
+      ansible.builtin.stat:
+        path: /var/lib/jenkins
+      register: jenkins_home_status
+    - name: Find the InfraPilot controller ownership marker
+      ansible.builtin.stat:
+        path: /var/lib/infrapilot-managed-jenkins-owner
+      register: jenkins_owner_status
+    - name: Reject an existing controller without an InfraPilot ownership marker
+      ansible.builtin.assert:
+        that:
+          - not jenkins_owner_status.stat.exists or jenkins_owner_status.stat.isreg
+          - not jenkins_home_status.stat.exists or jenkins_owner_status.stat.exists
+        fail_msg: Choose a fresh Jenkins controller host. This host already has Jenkins state.
+    - name: Read the controller ownership marker
+      ansible.builtin.slurp:
+        src: /var/lib/infrapilot-managed-jenkins-owner
+      register: jenkins_owner_marker
+      when: jenkins_owner_status.stat.exists
+    - name: Verify controller ownership
+      ansible.builtin.assert:
+        that: jenkins_owner_marker.content | b64decode | trim == infrapilot_job_owner
+        fail_msg: This controller is already assigned to another InfraPilot job.
+      when: jenkins_owner_status.stat.exists
+    - name: Assign this controller to the InfraPilot preview job
+      ansible.builtin.copy:
+        content: "{{ infrapilot_job_owner }}\n"
+        dest: /var/lib/infrapilot-managed-jenkins-owner
+        owner: root
+        group: root
+        mode: "0600"
+
+- import_playbook: build_agent.yml
+- import_playbook: jenkins_controller.yml

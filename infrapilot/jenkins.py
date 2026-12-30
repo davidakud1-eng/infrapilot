@@ -4,6 +4,8 @@ import base64
 import json
 import os
 import re
+import stat
+from pathlib import Path
 from urllib.error import HTTPError, URLError
 from urllib.parse import quote, urlencode, urljoin, urlsplit
 from urllib.request import HTTPRedirectHandler, Request, build_opener
@@ -12,6 +14,9 @@ from infrapilot.evidence import parse_jenkins_report
 
 ARTIFACT = "infrapilot-build-report.json"
 MAX_RESPONSE = 65_536
+BOT_USER = "infrapilot-bot"
+JOB_SEGMENT = r"[A-Za-z0-9_-][A-Za-z0-9_. -]*"
+JOB_PATH = rf"^{JOB_SEGMENT}(?:/{JOB_SEGMENT})*$"
 
 
 class RejectRedirects(HTTPRedirectHandler):
@@ -29,27 +34,82 @@ class BuildUnsuccessful(ValueError):
         super().__init__("Jenkins build must be complete with result SUCCESS.")
         self.result = result
 
-def jenkins_settings(job=None):
+def read_token_file(path):
+    if os.name != "posix":
+        raise ValueError("Use a Linux or WSL runner to read a protected Jenkins token file.")
+    try:
+        descriptor = os.open(path, os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK)
+        with os.fdopen(descriptor, encoding="utf-8") as secret:
+            info = os.fstat(secret.fileno())
+            if not stat.S_ISREG(info.st_mode) or info.st_uid != os.geteuid() or info.st_mode & 0o077:
+                raise ValueError("The Jenkins token file must be owned by the worker and inaccessible to group or other users.")
+            token = secret.read(4097).strip()
+    except (OSError, UnicodeError) as error:
+        raise ValueError("Could not read the configured Jenkins token file.") from error
+    if not re.fullmatch(r"[!-~]{1,4096}", token):
+        raise ValueError("The configured Jenkins token file is empty or invalid.")
+    return token
+
+
+def jenkins_connection(*, require_auth=True, token_file=None):
     base = os.environ.get("INFRAPILOT_JENKINS_URL", "").rstrip("/")
-    if job is None:
-        job = os.environ.get("INFRAPILOT_JENKINS_JOB", "")
     user = os.environ.get("INFRAPILOT_JENKINS_USER", "")
     token = os.environ.get("INFRAPILOT_JENKINS_TOKEN", "")
+    if require_auth and token_file is not None:
+        user, token = BOT_USER, read_token_file(Path(token_file))
+    elif require_auth and not token and os.environ.get("INFRAPILOT_JENKINS_TOKEN_FILE"):
+        token = read_token_file(Path(os.environ["INFRAPILOT_JENKINS_TOKEN_FILE"]))
+        user = user or BOT_USER
     parsed = urlsplit(base)
     if (
         parsed.scheme != "https" or not parsed.hostname or parsed.username is not None
         or parsed.query or parsed.fragment or any(char.isspace() for char in base)
     ):
-        raise ValueError("Configure an HTTPS Jenkins URL without embedded credentials.")
-    segments = job.split("/")
-    if any(not re.fullmatch(r"[A-Za-z0-9_-][A-Za-z0-9_. -]*", name) for name in segments):
-        raise ValueError("Configure a Jenkins job path such as team/payments-build.")
-    if not user or ":" in user or not token:
-        raise ValueError("Configure the Jenkins user and API token.")
+        raise ValueError("Set INFRAPILOT_JENKINS_URL to the HTTPS controller URL without embedded credentials.")
+    if require_auth and (not user or ":" in user or not token):
+        raise ValueError("Configure INFRAPILOT_JENKINS_USER and the Jenkins API token on the machine running InfraPilot.")
+    auth = base64.b64encode(f"{user}:{token}".encode()).decode("ascii") if require_auth else ""
+    return base, auth
 
-    path = "".join(f"/job/{quote(name, safe='')}" for name in segments)
-    auth = base64.b64encode(f"{user}:{token}".encode()).decode("ascii")
+
+def jenkins_settings(job=None, *, require_auth=True, token_file=None):
+    base, auth = jenkins_connection(require_auth=require_auth, token_file=token_file)
+    if job is None:
+        job = os.environ.get("INFRAPILOT_JENKINS_JOB", "")
+    if not re.fullmatch(JOB_PATH, job):
+        raise ValueError("Configure a Jenkins job path such as team/payments-build.")
+    path = "".join(f"/job/{quote(name, safe='')}" for name in job.split("/"))
     return base, f"{base}{path}", auth
+
+
+def list_jenkins_jobs():
+    """List buildable jobs visible to the configured identity, up to four levels."""
+    base, auth = jenkins_connection()
+    tree = "jobs[name,buildable]"
+    for _ in range(3):
+        tree = f"jobs[name,buildable,{tree}]"
+    data = json.loads(get(build_opener(RejectRedirects()), f"{base}/api/json?{urlencode({'tree': tree})}", auth))
+    if not isinstance(data, dict) or not isinstance(data.get("jobs"), list):
+        raise ValueError("Jenkins did not return a job list. Check that its configured user has read access.")
+
+    paths = set()
+
+    def collect(jobs, parents=()):
+        for item in jobs:
+            name = item.get("name") if isinstance(item, dict) else None
+            if not isinstance(name, str) or not re.fullmatch(JOB_SEGMENT, name) or name != name.rstrip():
+                continue
+            path = (*parents, name)
+            nested = item.get("jobs")
+            if isinstance(nested, list) and len(path) < 4:
+                collect(nested, path)
+            if item.get("buildable") is True:
+                job = "/".join(path)
+                if len(job) <= 240:
+                    paths.add(job)
+
+    collect(data["jobs"])
+    return {"jenkins_url": base, "jobs": sorted(paths, key=lambda job: (job.casefold(), job))}
 
 
 def fetch_build_report(build_number, *, settings=None):

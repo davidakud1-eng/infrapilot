@@ -1,0 +1,57 @@
+import hudson.model.User
+import jenkins.security.ApiTokenProperty
+import java.nio.file.Files
+import java.nio.file.LinkOption
+import java.nio.file.Paths
+import java.nio.file.StandardCopyOption
+import java.nio.file.attribute.PosixFilePermissions
+
+def user = User.getById({{ infrapilot_bot_username | to_json }}, false)
+if (user == null) {
+    throw new IllegalStateException("JCasC has not configured the InfraPilot bot")
+}
+def property = user.getProperty(ApiTokenProperty)
+if (property == null) {
+    property = new ApiTokenProperty()
+    user.addProperty(property)
+}
+
+def name = "infrapilot-bootstrap"
+def tokenFile = Paths.get({{ infrapilot_bot_token_file | to_json }})
+def privateFile = PosixFilePermissions.fromString("rw-------")
+def privateDirectory = PosixFilePermissions.fromString("rwx------")
+if (Files.getPosixFilePermissions(tokenFile.parent, LinkOption.NOFOLLOW_LINKS) != privateDirectory
+        || !Files.isDirectory(tokenFile.parent, LinkOption.NOFOLLOW_LINKS)) {
+    throw new IllegalStateException("InfraPilot token directory must be private")
+}
+def existing = ""
+if (Files.exists(tokenFile, LinkOption.NOFOLLOW_LINKS)) {
+    if (!Files.isRegularFile(tokenFile, LinkOption.NOFOLLOW_LINKS)
+            || Files.getPosixFilePermissions(tokenFile, LinkOption.NOFOLLOW_LINKS) != privateFile) {
+        throw new IllegalStateException("InfraPilot token file must be a private regular file")
+    }
+    existing = Files.readString(tokenFile).trim()
+}
+def store = property.getTokenStore()
+def current = existing ? store.findMatchingToken(existing) : null
+def previous = store.getTokenListSortedByName().findAll { it.name == name }.collect { it.uuid }
+if (current?.name == name) {
+    previous.findAll { it != current.uuid }.each { property.revokeToken(it) }
+    return
+}
+
+def generated = property.generateNewToken(name)
+def temporary = null
+try {
+    temporary = Files.createTempFile(tokenFile.parent, ".token-", ".tmp", PosixFilePermissions.asFileAttribute(privateFile))
+    Files.writeString(temporary, generated.plainValue)
+    Files.move(temporary, tokenFile, StandardCopyOption.REPLACE_EXISTING, StandardCopyOption.ATOMIC_MOVE)
+} catch (Exception error) {
+    property.revokeToken(generated.tokenUuid)
+    throw error
+} finally {
+    if (temporary != null) {
+        Files.deleteIfExists(temporary)
+    }
+}
+previous.each { property.revokeToken(it) }

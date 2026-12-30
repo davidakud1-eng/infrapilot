@@ -8,7 +8,7 @@ from zipfile import ZipFile
 import yaml
 
 from infrapilot.onboarding import OnboardingRequest, bundle
-from infrapilot.preview_job import JOB_DEFAULTS, JOB_TASKS, JOB_XML, PreviewJob, read_preview_job, stage_preview_job
+from infrapilot.preview_job import CASC_JOBS, JOB_DEFAULTS, JOB_TASKS, JOB_XML, PreviewJob, read_preview_job, stage_preview_job
 
 
 class DedicatedPreviewJobTest(unittest.TestCase):
@@ -62,6 +62,31 @@ class DedicatedPreviewJobTest(unittest.TestCase):
             self.assertFalse(working.exists())
             self.assertEqual((source / JOB_XML).read_text(), self.template)
             self.assertEqual((source / JOB_TASKS).read_text(), self.tasks)
+
+    def test_jcasc_managed_jobs_need_no_private_xml_patch(self):
+        from infrapilot.preview_job import check_preview_job_source
+
+        casc = (
+            "jobs:\n  - script: |\n"
+            "      pipelineJob('{{ item.name }}') {\n"
+            "        description('{{ item.repository_url }}')\n"
+            "        parameters { stringParam('GIT_COMMIT', '', '') stringParam('INFRAPILOT_RUN_ID', '', '') }\n"
+            "        definition { cpsScm { scm { git { remote { url('{{ item.repository_url }}') "
+            "credentials('{{ jenkins_pipeline_credentials_id }}') } branches('{{ jenkins_pipeline_branch }}') } } "
+            "scriptPath('{{ item.script_path | default(jenkins_pipeline_script_path) }}') } }\n"
+            "      }\n"
+        )
+        files = {JOB_DEFAULTS: self.defaults, CASC_JOBS: casc}
+        self.assertIsNone(check_preview_job_source(files.__getitem__, self.job, reused=False))
+        with tempfile.TemporaryDirectory() as tmp:
+            source = Path(tmp)
+            for filename, text in files.items():
+                path = source / filename
+                path.parent.mkdir(parents=True, exist_ok=True)
+                path.write_text(text)
+            with stage_preview_job(source, self.job) as working:
+                self.assertEqual(working, source)
+                self.assertEqual((working / CASC_JOBS).read_text(), casc)
 
     def test_manifest_and_bundle_share_the_generated_script_path(self):
         request = OnboardingRequest(

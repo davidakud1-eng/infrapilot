@@ -881,6 +881,7 @@ def render_jenkinsfile(request):
             "DOCKER_CREDENTIAL": "dockerhub-credentials",
             "IMAGE_STAGE": "Publish Verified InfraPilot Image",
             "IMAGE_TO_PUSH": '"infrapilot-app:$BUILD_NUMBER"',
+            "SCAN_POST": "",
             "IMAGE_SCAN": render("scan_legacy.groovy", {"APP_REPOSITORY": request.repository}).rstrip(),
             "ARCHIVE": "                archiveArtifacts artifacts: 'infrapilot-build-report.json', onlyIfSuccessful: true",
         }).rstrip()
@@ -1066,9 +1067,11 @@ a separate environment.
 
 Configure the EKS worker with INFRAPILOT_JENKINS_REPOSITORY={request.repository}
 and --image-repository docker.io/{request.dockerhub_repository}.
-After the worker starts, submit the approved app commit using:
+Start the worker with `--register-setup {request.name} --setup-lifetime {request.duration}`.
+Open **Projects** and select **Create preview** for the registered setup. To
+submit from the CLI, use the setup ID printed by the worker:
 
-    infrapilot submit {request.repository} FULL_APP_COMMIT_SHA --profile jenkins-eks --expires-in-hours {request.duration}
+    infrapilot submit FULL_APP_COMMIT_SHA --setup-id SETUP_ID
 
 {artifact_instructions}""".encode()
     if mixed_sources:
@@ -1123,7 +1126,7 @@ configuration. For a separate EKS cluster, approve both plans.
 
 Set `INFRAPILOT_JENKINS_REPOSITORY` to `{request.repository}` on the worker, then run:
 
-    infrapilot worker-jenkins-eks --bootstrap-run-dir ./bootstrap-run --project-config ./project.json --context EKS_CONTEXT --namespace PREVIEW_NAMESPACE --image-repository {request.existing_pair.image_repository}
+    infrapilot worker-jenkins-eks --bootstrap-run-dir ./bootstrap-run --project-config ./project.json --context EKS_CONTEXT --namespace PREVIEW_NAMESPACE --image-repository {request.existing_pair.image_repository} --register-setup {request.name} --setup-lifetime {request.duration}
 
 Use the reviewed context and namespace for an attached cluster. Otherwise,
 use the cluster ARN as the kubeconfig context and an existing preview namespace.
@@ -1153,7 +1156,7 @@ applying the base plan. The selected Terraform supplies the platform hosts.
 The bootstrap keeps legacy Kubernetes add-on roles idle for the attached
 cluster. Use the reviewed target when starting the worker:
 
-    infrapilot worker-jenkins-eks --bootstrap-run-dir ./bootstrap-run --project-config ./project.json --context {quote(target.context)} --namespace {target.namespace} --image-repository docker.io/{request.dockerhub_repository}
+    infrapilot worker-jenkins-eks --bootstrap-run-dir ./bootstrap-run --project-config ./project.json --context {quote(target.context)} --namespace {target.namespace} --image-repository docker.io/{request.dockerhub_repository} --register-setup {request.name} --setup-lifetime {request.duration}
 """.encode()
     if request.separate_eks:
         files["README.md"] += f"""
@@ -1184,7 +1187,7 @@ kubeconfig. Replace CLUSTER_ARN with separate_eks_arn from bootstrap.json.
 
     aws eks update-kubeconfig --region {request.separate_eks.region} --name {request.separate_eks.cluster_name} --alias CLUSTER_ARN
     kubectl --context CLUSTER_ARN create namespace infrapilot-preview
-    infrapilot worker-jenkins-eks --bootstrap-run-dir ./bootstrap-run --project-config ./project.json --context CLUSTER_ARN --namespace infrapilot-preview --image-repository docker.io/{request.dockerhub_repository}
+    infrapilot worker-jenkins-eks --bootstrap-run-dir ./bootstrap-run --project-config ./project.json --context CLUSTER_ARN --namespace infrapilot-preview --image-repository docker.io/{request.dockerhub_repository} --register-setup {request.name} --setup-lifetime {request.duration}
 
 Use the namespace creation command if the namespace does not yet exist.
 The cluster and its NAT gateway stay allocated after individual previews

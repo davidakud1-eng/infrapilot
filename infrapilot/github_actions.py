@@ -73,7 +73,7 @@ def validate_run(run, run_id, repository, revision, *, workflow=WORKFLOW):
     return attempt
 
 
-def fetch_report(run_id, archive_path=None, *, metadata=github_json, project=None, workflow_pin=None):
+def fetch_report(run_id, archive_path=None, *, metadata=github_json, project=None, workflow_pin=None, expected_attempt=None):
     if type(run_id) is not int or run_id < 1:
         raise ValueError("Enter a positive GitHub Actions run ID.")
     if workflow_pin:
@@ -84,6 +84,8 @@ def fetch_report(run_id, archive_path=None, *, metadata=github_json, project=Non
     prefix = f"repos/{repository}/actions"
     run = metadata(f"{prefix}/runs/{run_id}")
     attempt = validate_run(run, run_id, repository, revision, workflow=workflow)
+    if expected_attempt is not None and attempt != expected_attempt:
+        raise ValueError("The GitHub run attempt changed before its report was downloaded.")
     if run.get("status") != "completed" or run.get("conclusion") != "success":
         raise ValueError("The GitHub Actions build must complete successfully.")
 

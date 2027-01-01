@@ -20,6 +20,7 @@ from infrapilot.jenkins import jenkins_settings
 from infrapilot.existing_pair import (
     MANAGED_CHECKOUT, MANAGED_VAULT_VARIABLES, ExistingPair, checkout_root, run_pair_playbook, verify_pair_ansible,
 )
+from infrapilot.provisioning_progress import track_provisioning
 from infrapilot.preview_job import (
     PreviewJob, preview_job_vault_variables, read_preview_job, stage_preview_job, verify_preview_checkout,
 )
@@ -163,7 +164,11 @@ def create_plan(terraform_repo, ansible_repo, run_dir, *, workspace, backend_con
     }
     directory = run_dir.resolve()
     directory.mkdir(mode=0o700, exist_ok=False)
-    with bootstrap_lock(directory):
+    with bootstrap_lock(directory), track_provisioning(
+        directory, "jenkins_eks" if enable_eks else "jenkins_hosts",
+        separate_eks=bool(selected and isinstance(selection, SeparateEKS)), managed_jenkins=bool(managed),
+    ) as progress:
+        progress.update("plan")
         save_progress(directory, state, "planning")
         plan = directory / "platform.tfplan"
         terraform(directory, state, *init_args)
@@ -187,6 +192,7 @@ def create_plan(terraform_repo, ansible_repo, run_dir, *, workspace, backend_con
             else:
                 check_output_paths(reviewed_plan, ["infrapilot_bootstrap"])
         save_progress(directory, state, "planned", plan_sha256=plan_digest(plan))
+        progress.update("approval", "waiting")
     return state
 
 
@@ -239,10 +245,16 @@ def apply_plan(run_dir, approved_sha256, *, ssh_key_file=None, vault_password_fi
     with bootstrap_lock(directory), ExitStack() as temporary:
         state = json.loads((directory / "bootstrap.json").read_text(encoding="utf-8"))
         stage = state["stage"]
+        progress = temporary.enter_context(track_provisioning(
+            directory, "jenkins_eks" if state.get("enable_eks") else "jenkins_hosts",
+            separate_eks="separate_eks" in state, managed_jenkins="managed_checkout" in state,
+        ))
         if stage in {"applying", "eks_applying"}:
+            progress.update("separate_eks" if stage == "eks_applying" else "terraform")
             raise ValueError("Terraform apply started without a completion record. Review Terraform state before proceeding.")
         if stage not in {"planned", "terraform_applied", "eks_applied", "ansible_configured", "jenkins_configured", "ready"}:
             raise ValueError(f"This bootstrap cannot continue from stage {stage}.")
+        progress.update("approval")
         plan = directory / "platform.tfplan"
         if approved_sha256 != state["plan_sha256"] or approved_sha256 != plan_digest(plan):
             raise ValueError("The approved SHA-256 does not match the saved Terraform plan.")
@@ -257,7 +269,9 @@ def apply_plan(run_dir, approved_sha256, *, ssh_key_file=None, vault_password_fi
         if not separate and approved_eks_sha256 is not None:
             raise ValueError("This bootstrap run has no separate EKS plan to approve.")
         if stage == "ready":
+            progress.update("readiness", "complete")
             return state
+        progress.update("preflight")
         if attached:
             attached.verify_target(state["attached_namespace_uid"])
         if separate and state.get("managed_eks_addons") and not state.get("eks_addons_configured"):
@@ -322,11 +336,13 @@ def apply_plan(run_dir, approved_sha256, *, ssh_key_file=None, vault_password_fi
             check_jenkins_ready(settings)
 
         if stage == "planned":
+            progress.update("terraform")
             save_progress(directory, state, "applying", jenkins_job=job_url)
             terraform(directory, state, "apply", "-input=false", "-lock-timeout=30s", str(plan))
             save_progress(directory, state, "terraform_applied")
 
         if separate and state["stage"] == "terraform_applied":
+            progress.update("separate_eks")
             base_output = directory / "base-terraform-output.json"
             content, inventory_addresses = read_platform_outputs(directory, state, pair or mapping, require_eks=False)
             base_output.write_bytes(content)
@@ -339,6 +355,7 @@ def apply_plan(run_dir, approved_sha256, *, ssh_key_file=None, vault_password_fi
             save_progress(directory, state, "eks_applied")
 
         if state["stage"] in {"terraform_applied", "eks_applied"}:
+            progress.update("separate_eks" if separate else "ansible")
             inventory_addresses = {}
             output = directory / "terraform-output.json"
             temporary = output.with_suffix(".tmp")
@@ -365,6 +382,8 @@ def apply_plan(run_dir, approved_sha256, *, ssh_key_file=None, vault_password_fi
                 original["eks"] = {"cluster_name": applied.cluster_name}
                 content = (json.dumps(original, indent=2) + "\n").encode()
             temporary.write_bytes(content)
+            if separate:
+                progress.update("ansible")
             if pair:
                 temporary.replace(output)
                 run_pair_playbook(
@@ -389,6 +408,7 @@ def apply_plan(run_dir, approved_sha256, *, ssh_key_file=None, vault_password_fi
                 save_progress(directory, state, "ansible_configured")
 
         if managed and state["stage"] == "ansible_configured":
+            progress.update("managed_jenkins")
             if ssh_key_file is not None:
                 ssh_key_file = ssh_key_file.resolve(strict=True)
             output = directory / "terraform-output.json"
@@ -400,6 +420,7 @@ def apply_plan(run_dir, approved_sha256, *, ssh_key_file=None, vault_password_fi
             )
             save_progress(directory, state, "jenkins_configured", jenkins_token_file=str(token_file))
 
+        progress.update("readiness")
         if generated:
             if not token_file.is_file():
                 raise ValueError("The generated Jenkins API token file is missing from this bootstrap run.")
@@ -408,4 +429,5 @@ def apply_plan(run_dir, approved_sha256, *, ssh_key_file=None, vault_password_fi
         ownership = {"expected_owner": preview_job.ansible_variables["infrapilot_job_owner"]} if generated and preview_job else {}
         check_jenkins_ready(settings, **ownership)
         save_progress(directory, state, "ready")
+        progress.update("readiness", "complete")
         return state

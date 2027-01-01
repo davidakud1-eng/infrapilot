@@ -6,7 +6,7 @@ from infrapilot.db import connect
 
 
 def run_once(demo_gate="unavailable", profile=None, *, release_policy=None, preview_job_name=None, repository=None, project_id=None,
-             generated_workflow=False):
+             generated_workflow=False, setup_id=None):
     if demo_gate not in {"pass", "fail", "unavailable"}:
         raise ValueError("Invalid demo gate outcome.")
 
@@ -15,7 +15,7 @@ def run_once(demo_gate="unavailable", profile=None, *, release_policy=None, prev
     with connect() as conn:
         run = conn.execute(
             """
-            SELECT id, request FROM runs WHERE status = 'queued'
+            SELECT id, request FROM runs WHERE status = 'queued' AND setup_id IS NOT DISTINCT FROM %s::uuid
               AND (%s::text IS NULL OR request->>'profile' = %s)
               AND (%s::text IS NOT NULL OR request->>'profile' IS DISTINCT FROM 'jenkins-kind-connected')
               AND (%s::text IS NULL OR request->>'repository' = %s)
@@ -24,7 +24,7 @@ def run_once(demo_gate="unavailable", profile=None, *, release_policy=None, prev
                    OR COALESCE(request->>'generated_workflow', 'false') = %s)
             ORDER BY created_at, id LIMIT 1 FOR UPDATE SKIP LOCKED
             """,
-            (profile, profile, profile, repository, repository, project_id, project_id, str(generated_workflow).lower()),
+            (setup_id, profile, profile, profile, repository, repository, project_id, project_id, str(generated_workflow).lower()),
         ).fetchone()
         if run is None:
             return False

@@ -3,7 +3,7 @@
 import os
 
 from infrapilot.catalog import jenkins_project
-from infrapilot.db import connect
+from infrapilot.db import connect, require_setup
 from infrapilot.jenkins import enqueue_build, jenkins_settings
 
 
@@ -27,11 +27,12 @@ def run_settings(run_id, *, token_file=None):
 def start_jenkins(run_id, *, token_file=None, repository=None):
     with connect() as conn:
         run = conn.execute(
-            "SELECT request, plan FROM runs WHERE id = %s AND status = 'planned' FOR UPDATE",
+            "SELECT request, plan, setup_id FROM runs WHERE id = %s AND status = 'planned' FOR UPDATE",
             (run_id,),
         ).fetchone()
         if run is None:
             raise ValueError("A planned run is required to start a Jenkins build.")
+        require_setup(run)
         project = jenkins_project(run["request"])
         base, job_url, auth = jenkins_settings(resolved_job(run, project), **({"token_file": token_file} if token_file else {}))
         approved_repository = project["repository"] if project else (

@@ -58,12 +58,12 @@ use, choose a different name or connect to that platform in Project Setup.
 
     export KUBECONFIG="$(pwd)/kind-run/kubeconfig"
     infrapilot worker-jenkins-kind-connected --connection-config ./kind-run/jenkins-kind.json --check-only
-    infrapilot worker-jenkins-kind-connected --connection-config ./kind-run/jenkins-kind.json
+    infrapilot worker-jenkins-kind-connected --connection-config ./kind-run/jenkins-kind.json --register-setup "{reviewed.cluster_name}"
 
-In Preview runs, use **Jenkins to kind (connected job)** for `{reviewed.repository}`,
-or submit the app commit from the CLI:
+Open **Projects** and select **Create preview** for the registered setup.
+Or use the setup ID printed by the worker:
 
-    infrapilot submit {reviewed.repository} FULL_APP_COMMIT --profile jenkins-kind-connected
+    infrapilot submit FULL_APP_COMMIT --setup-id SETUP_ID
 
 Preview cleanup removes the preview release. The kind cluster remains available
 for later previews.

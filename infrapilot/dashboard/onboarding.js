@@ -99,6 +99,7 @@ function updateSetupChoices() {
   const pair = usesExistingPair();
   const actions = usesGitHubActions();
   const kind = usesKindTarget();
+  document.querySelector("#provisioning-progress").hidden = form.elements.setup_path.value !== "provision";
   buildProviderChoices.hidden = buildProviderChoices.disabled = !form.elements.setup_path.value;
   deploymentTargetChoices.hidden = deploymentTargetChoices.disabled = !form.elements.build_provider.value;
   for (const branch of form.querySelectorAll("[data-provision-only]")) {
@@ -1864,11 +1865,12 @@ for (const step of setupSteps) step.addEventListener("click", () => goToStep(Num
 for (const input of Object.values(nodeCounts)) input.addEventListener("input", validateNodeCounts);
 form.addEventListener("input", updateSetupSummary);
 form.addEventListener("change", updateSetupSummary);
-const draftKey = "infrapilot-onboarding-draft-v2";
+const draftKey = setupDrafts.currentKey();
 const draftStatus = document.querySelector("#draft-status");
 const clearDraft = document.querySelector("#clear-draft");
 const draftFields = [
-  "name", "repository", "environment", "duration", "terraform_mode", "ansible_mode", "pipeline_mode",
+  "name", "repository", "environment", "duration", "setup_path", "build_provider", "deployment_target",
+  "terraform_mode", "ansible_mode", "pipeline_mode",
   "jenkins_kind_name", "jenkins_kind_namespace",
   "actions_eks_workflow_mode", "actions_eks_name", "actions_eks_account", "actions_eks_region", "actions_eks_cidrs", "actions_eks_namespace",
   "actions_eks_runner_role", "actions_eks_node_type", "actions_eks_minimum", "actions_eks_desired", "actions_eks_maximum",
@@ -1954,6 +1956,7 @@ function saveDraft(event) {
       return [name, control?.type === "checkbox" ? String(control.checked) : control?.value ?? ""];
     }));
     if (savedConnection) draft.github_connection = savedConnection;
+    draft.saved_at = Date.now();
     localStorage.setItem(draftKey, JSON.stringify(draft));
     draftStatus.textContent = "Draft saved locally";
     clearDraft.hidden = false;

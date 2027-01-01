@@ -8,7 +8,7 @@ from urllib.parse import urlsplit
 
 from psycopg.types.json import Jsonb
 
-from infrapilot.db import connect
+from infrapilot.db import connect, require_setup
 from infrapilot.evidence import evaluate, parse_jenkins_report
 from infrapilot.preflight import validate_target
 from infrapilot.preview import command, lock_run, namespace_uid, record_result
@@ -51,7 +51,7 @@ def deploy_eks(
         lock_run(conn, run_id)
         row = conn.execute(
             """
-            SELECT runs.request->>'profile' AS profile, runs.plan, runs.automation, ci_evidence.evidence,
+            SELECT runs.request->>'profile' AS profile, runs.plan, runs.automation, runs.setup_id, ci_evidence.evidence,
                    jenkins_submissions.job_url, jenkins_submissions.queue_state,
                    jenkins_submissions.build_number
             FROM runs LEFT JOIN ci_evidence ON ci_evidence.run_id = runs.id
@@ -59,6 +59,7 @@ def deploy_eks(
             WHERE runs.id = %s
             """, (run_id,)
         ).fetchone()
+        require_setup(row)
         report = accepted_build(
             row["evidence"] if row else None, image_repository, kind_ci, provider=provider,
             approved_policy=(row.get("plan") or {}).get("release_policy") if row and not kind_ci else None,
@@ -169,8 +170,8 @@ def recover_eks(run_id, context, namespace, *, kind_ci=False):
         lock_run(conn, run_id)
         row = conn.execute(
             """
-            SELECT target FROM preview_deployments
-            WHERE run_id = %s AND status = 'deploying' AND target->>'profile' = %s
+            SELECT target, runs.setup_id FROM preview_deployments JOIN runs ON runs.id = preview_deployments.run_id
+            WHERE run_id = %s AND preview_deployments.status = 'deploying' AND target->>'profile' = %s
             """,
             (run_id, "kind-ci" if kind_ci else "eks-java"),
         ).fetchone()
@@ -178,6 +179,7 @@ def recover_eks(run_id, context, namespace, *, kind_ci=False):
         if row is None:
             raise ValueError("Recovery requires an interrupted deployment attempt for this profile.")
 
+        require_setup(row)
         target = row["target"]
         release = f"preview-{run_id.hex}"
         if (target.get("context"), target.get("namespace"), target.get("release")) != (

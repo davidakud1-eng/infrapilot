@@ -299,25 +299,20 @@
 
   function connectionFilename() {
     const files = {"jenkins-eks": "existing-platform.json", "jenkins-kind-connected": "jenkins-kind.json",
-      "github-actions-eks": "github-actions-eks.json"};
+      "github-actions-eks": "github-actions-eks.json", "github-actions-kind": "github-actions-kind.json"};
     return files[previewProfile()];
   }
 
-  function showNextSteps(actions) {
+  function showNextSteps() {
     const profile = previewProfile();
-    const command = downloadedConnection
-      ? `infrapilot worker-${profile} --connection-config ${connectionFilename()}`
-      : `infrapilot worker-github-actions-kind --context ${verified.context} --namespace ${verified.namespace}`
-        + (verified.image_pull_secret ? ` --image-pull-secret ${verified.image_pull_secret}` : "");
+    const name = form.elements.name.value.trim().replace(/[^A-Za-z0-9_-]/g, "-").slice(0, 64) || "preview";
+    const lifetime = Math.min(24, Math.max(1, Number(form.elements.duration.value) || 4));
+    const command = `infrapilot worker-${profile} --connection-config ${connectionFilename()}`
+      + ` --register-setup "${name}" --setup-lifetime ${lifetime}`;
     document.querySelector("#connection-worker-command").textContent = command;
-    document.querySelector("#connection-next-instructions").textContent = downloadedConnection
-      ? "Download the settings and start the worker on the machine with the verified connection. Then open Preview runs and enter the app commit."
-      : "Start the worker on the machine with the verified kind context and approved GitHub workflow settings. Then open Preview runs and enter the app commit.";
-    const params = new URLSearchParams({
-      profile, hours: form.elements.duration.value,
-      ...(actions ? {project: verified.project_id} : {repository: verified.repository}),
-    });
-    document.querySelector("#connection-preview-link").href = `/dashboard?${params}`;
+    document.querySelector("#connection-next-instructions").textContent =
+      "Download the settings and start the worker on the machine with the verified connection. The worker registers this setup in Projects.";
+    document.querySelector("#connection-preview-link").href = "/workspace/projects";
     downloadButton.hidden = !downloadedConnection;
     ready.hidden = false;
   }
@@ -334,7 +329,7 @@
     reset();
   });
   form.addEventListener("input", event => {
-    if (event.target.closest("[data-connected-only]") || ["repository", "duration"].includes(event.target.name)) reset();
+    if (event.target.closest("[data-connected-only]") || ["repository", "duration", "name"].includes(event.target.name)) reset();
   });
 
   document.addEventListener("infrapilot:validate-connection", async () => {
@@ -362,9 +357,10 @@
         }
         downloadedConnection = result.connection;
       }
-      verified = downloadedConnection ? {...downloadedConnection, ...result.workflow} : result;
+      downloadedConnection = result.connection ?? downloadedConnection;
+      verified = downloadedConnection ? {...result, ...downloadedConnection, ...result.workflow} : result;
       showReview();
-      showNextSteps(actions);
+      showNextSteps();
       status.dataset.result = "success";
       status.textContent = `${provider} and ${target} verified.`;
     } catch (error) {

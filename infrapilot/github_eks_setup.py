@@ -3,6 +3,7 @@
 import io
 import json
 import shutil
+from contextlib import ExitStack
 from pathlib import Path
 from typing import Literal
 from zipfile import ZIP_DEFLATED, ZipFile
@@ -16,6 +17,7 @@ from infrapilot.github_flow import EksConnection, WorkflowConnection, review_wor
 from infrapilot.jenkins_eks import verify_existing_cluster
 from infrapilot.preflight import NAMESPACE
 from infrapilot.preview import command
+from infrapilot.provisioning_progress import track_provisioning
 from infrapilot.separate_eks import AppliedEKS, SeparateEKS, configure_managed_addons, stage_cluster_root
 
 
@@ -65,11 +67,6 @@ Java 21 application, a Dockerfile at the repository root, JaCoCo output,
 and port 8080 with `/actuator/health`.
 
 """
-        submit = f"""In **Preview runs**, select **GitHub Actions to EKS**, choose
-**Generated workflow**, and enter `{reviewed.repository}` and a full app
-commit reachable from main. Or run:
-
-    infrapilot submit {reviewed.repository} FULL_APP_COMMIT --profile github-actions-eks --generated-workflow"""
     else:
         reviewed, workflow = review_setup(setup)
         workflow_summary = (
@@ -77,8 +74,6 @@ commit reachable from main. Or run:
             f"Approved revision: `{reviewed.workflow_sha}`"
         )
         install = ""
-        submit = (f"Submit previews for catalog project `{reviewed.project_id}` using the\n"
-                  "GitHub Actions to EKS profile in Preview runs.")
     instructions = f"""# GitHub Actions and EKS preview setup
 
 Application: `{reviewed.repository}`
@@ -113,9 +108,12 @@ credentials before starting the worker.
 
     export KUBECONFIG="$(pwd)/eks-run/kubeconfig"
     infrapilot worker-github-actions-eks --connection-config ./eks-run/github-actions-eks.json --check-only
-    infrapilot worker-github-actions-eks --connection-config ./eks-run/github-actions-eks.json
+    infrapilot worker-github-actions-eks --connection-config ./eks-run/github-actions-eks.json --register-setup "{reviewed.cluster.cluster_name}"
 
-{submit}
+Open **Projects** and select **Create preview** for the registered setup.
+Or use the setup ID printed by the worker:
+
+    infrapilot submit FULL_APP_COMMIT --setup-id SETUP_ID
 
 Keep the run directory. Its Terraform root and state manage the EKS
 cluster lifecycle and persist after a preview expires.
@@ -141,7 +139,8 @@ def plan_cluster(project_config, run_dir):
     directory = run_dir.resolve()
     directory.mkdir(mode=0o700, exist_ok=False)
     state = {"github_eks_setup": setup.model_dump()}
-    with bootstrap_lock(directory):
+    with bootstrap_lock(directory), track_provisioning(directory, "actions_eks") as progress:
+        progress.update("plan")
         stage_cluster_root(directory, setup.cluster)
         save_progress(directory, state, "planning")
         terraform(directory, state, "init", "-input=false", "-lockfile=readonly", separate_eks=True)
@@ -149,6 +148,7 @@ def plan_cluster(project_config, run_dir):
         terraform(directory, state, "plan", "-input=false", "-lock-timeout=30s",
                   "-var-file=preview.tfvars.json", f"-out={plan}", separate_eks=True)
         save_progress(directory, state, "planned", plan_sha256=plan_digest(plan), plan_file=str(plan))
+        progress.update("approval", "waiting")
     return state
 
 
@@ -182,29 +182,36 @@ def write_connection(directory, setup, cluster):
 
 def apply_cluster(run_dir, approved_sha256):
     directory = run_dir.resolve(strict=True)
-    with bootstrap_lock(directory):
+    with bootstrap_lock(directory), ExitStack() as cleanup:
         state = json.loads((directory / "bootstrap.json").read_text(encoding="utf-8"))
         if "github_eks_setup" not in state:
             raise ValueError("Select a run directory created by provision-github-eks-plan.")
         setup = ReviewedActionsEKS.model_validate(state["github_eks_setup"])
+        progress = cleanup.enter_context(track_provisioning(directory, "actions_eks"))
         plan = directory / "eks.tfplan"
         if state["stage"] == "applying":
+            progress.update("terraform")
             raise ValueError("Terraform apply started without a completion record. Review Terraform state before proceeding.")
         if state["stage"] not in {"planned", "terraform_applied", "addons_ready", "ready"}:
             raise ValueError("This run does not have an approved cluster plan.")
+        progress.update("approval")
         if approved_sha256 != state["plan_sha256"] or approved_sha256 != plan_digest(plan):
             raise ValueError("The approved SHA-256 does not match the saved EKS Terraform plan.")
         if state["stage"] == "ready":
+            progress.update("readiness", "complete")
             return state
 
+        progress.update("preflight")
         verify_workflow(setup)
         if not all(shutil.which(tool) for tool in ("aws", "helm", "kubectl")):
             raise ValueError("Install AWS CLI, Helm and kubectl before applying the cluster plan.")
         if state["stage"] == "planned":
+            progress.update("terraform")
             save_progress(directory, state, "applying")
             terraform(directory, state, "apply", "-input=false", "-lock-timeout=30s", str(plan), separate_eks=True)
             save_progress(directory, state, "terraform_applied")
 
+        progress.update("addons" if state["stage"] == "terraform_applied" else "readiness")
         cluster = AppliedEKS.model_validate_json(terraform(
             directory, state, "output", "-json", "infrapilot_eks", separate_eks=True, capture=True,
         ))
@@ -213,7 +220,9 @@ def apply_cluster(run_dir, approved_sha256):
             configure_managed_addons(cluster)
             save_progress(directory, state, "addons_ready")
 
+        progress.update("readiness")
         config, connection = write_connection(directory, setup, cluster)
         save_progress(directory, state, "ready", cluster_arn=cluster.arn,
                       kubeconfig=str(config), connection_config=str(connection))
+        progress.update("readiness", "complete")
         return state

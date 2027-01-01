@@ -33,6 +33,10 @@ class GitHubKindSetupTest(unittest.TestCase):
 
     @unittest.skipUnless(os.name == "posix", "kind worker provisioning uses a POSIX file lock.")
     def test_cluster_handoff_keeps_the_approved_workflow_and_namespace(self):
+        self.run.mkdir()
+        progress_file = self.run / local_kind_setup.PROGRESS_FILE
+        progress_file.write_text("{}", encoding="utf-8")
+
         def command(*args, **kwargs):
             if args[:3] == ("kind", "create", "cluster"):
                 (self.run / "kubeconfig").write_text("test kubeconfig")
@@ -45,6 +49,7 @@ class GitHubKindSetupTest(unittest.TestCase):
               patch.object(local_kind_setup, "validate_local_api")):
             result = setup.provision_kind(self.manifest, self.run)
         self.assertEqual(result["stage"], "ready")
+        self.assertEqual(json.loads(progress_file.read_text(encoding="utf-8"))["status"], "complete")
         connection = github_flow.ReviewedKindConnection.model_validate_json(Path(result["connection_config"]).read_bytes())
         self.assertEqual(connection.context, "kind-preview-app")
         self.assertEqual(connection.namespace_uid, "fixture-uid")

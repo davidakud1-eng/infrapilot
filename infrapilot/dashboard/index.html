@@ -4,17 +4,19 @@
   <meta charset="utf-8">
   <meta name="viewport" content="width=device-width, initial-scale=1">
   <title>Preview runs · InfraPilot</title>
-  <link rel="stylesheet" href="/dashboard/assets/dashboard.css?v=source-picker-1">
-  <script defer src="/dashboard/assets/dashboard.js?v=generated-workflow-kind-1"></script>
+  <link rel="stylesheet" href="/dashboard/assets/dashboard.css?v=preview-setup-lock-1">
+  <script defer src="/dashboard/assets/preview-workflow.js?v=2"></script>
+  <script defer src="/dashboard/assets/dashboard.js?v=registered-setup-1"></script>
 </head>
 <body class="app-shell">
   <aside class="app-sidebar" aria-label="Main navigation">
-    <a class="app-brand" href="/dashboard" aria-label="InfraPilot dashboard">
+    <a class="app-brand" href="/workspace/projects" aria-label="InfraPilot Projects">
       <span class="app-brand-mark" aria-hidden="true">IP</span>
       <span><strong>InfraPilot</strong><small>Platform workspace</small></span>
     </a>
     <nav>
       <p class="nav-label">Workspace</p>
+      <a href="/workspace/projects"><span data-icon="projects" aria-hidden="true"></span>Projects</a>
       <a href="/dashboard" aria-current="page"><span data-icon="play" aria-hidden="true"></span>Preview runs</a>
       <a href="/onboarding"><span data-icon="layers" aria-hidden="true"></span>Project setup</a>
     </nav>
@@ -24,7 +26,7 @@
     <header class="app-topbar">
       <div class="breadcrumbs"><span>Workspace</span><span aria-hidden="true">/</span><strong>Preview runs</strong></div>
       <div class="topbar-actions">
-        <a class="text-button" href="/onboarding">Set up a project</a>
+        <a class="text-button" href="/onboarding?new=1">Add project</a>
       </div>
     </header>
 
@@ -33,23 +35,52 @@
         <div><h1>Preview runs</h1><p>Follow builds, deployments, evidence and cleanup in one place.</p></div>
         <div class="create-actions"><button id="refresh" type="button">Refresh</button></div>
       </div>
+      <div class="run-project-scope" id="run-project-scope" hidden>
+        <p id="run-project-label"></p>
+        <a class="text-button" href="/dashboard">Show all runs</a>
+      </div>
       <details class="panel create-panel" id="create-panel">
         <summary>Create preview</summary>
         <form id="create-preview">
+          <div class="saved-preview-controls" id="registered-preview-controls" hidden>
+            <label for="registered-preview-setup">Preview setup</label>
+            <div class="saved-preview-picker">
+              <select id="registered-preview-setup"></select>
+              <a class="text-button" href="/workspace/projects">Open Projects</a>
+              <button type="button" id="manual-preview">Enter workflow manually</button>
+            </div>
+            <p id="registered-preview-status" role="status"></p>
+          </div>
+          <div class="preview-setup-lock" id="preview-setup-lock" hidden>
+            <div>
+              <strong id="preview-setup-app">Preview setup</strong>
+              <p id="preview-setup-route"></p>
+            </div>
+            <a class="text-button" href="/workspace/projects">Change setup</a>
+          </div>
+          <div class="saved-preview-controls" id="saved-preview-controls" data-setup-editor hidden>
+            <label for="saved-preview-project">Saved preview project</label>
+            <div class="saved-preview-picker">
+              <select id="saved-preview-project"></select>
+              <button type="button" id="use-saved-preview" disabled>Use project</button>
+              <button type="button" id="remove-saved-preview" disabled>Remove</button>
+            </div>
+            <p id="saved-preview-status" role="status"></p>
+          </div>
           <div class="create-fields">
-            <div id="github-workflow-field" hidden>
+            <div id="github-workflow-field" data-setup-editor hidden>
               <label for="github-workflow-mode">Workflow source</label>
               <select id="github-workflow-mode" name="github_workflow_mode" disabled>
                 <option value="approved">Approved catalog workflow</option>
                 <option value="generated">Generated workflow</option>
               </select>
             </div>
-            <div id="repository-field" hidden>
+            <div id="repository-field" data-setup-editor hidden>
               <label for="repository">Repository (owner/name)</label>
               <input id="repository" name="repository" required disabled maxlength="180"
                      placeholder="example/payments" autocomplete="off" spellcheck="false">
             </div>
-            <div id="project-field">
+            <div id="project-field" data-setup-editor>
               <label for="project-id">Project</label>
               <select id="project-id" name="project_id" required></select>
             </div>
@@ -58,7 +89,7 @@
               <input id="commit" name="commit" required minlength="40" maxlength="40"
                      pattern="[a-fA-F0-9]{40}" autocomplete="off" spellcheck="false">
             </div>
-            <div>
+            <div data-setup-editor>
               <label for="profile">Workflow</label>
               <select id="profile" name="profile">
                 <option value="jenkins-kind">Jenkins to kind (catalog)</option>
@@ -70,8 +101,9 @@
               </select>
             </div>
             <div>
-              <label for="expiry">Duration in hours</label>
-              <input id="expiry" name="expiry" type="number" min="1" max="24" value="8" required>
+              <label for="expiry">Preview lifetime (hours)</label>
+              <input id="expiry" name="expiry" type="number" min="1" max="24" value="8" aria-describedby="expiry-help" required>
+              <p class="field-help" id="expiry-help">Starts at Ready. The worker removes the app deployment when time is up.</p>
             </div>
           </div>
           <p id="worker-hint">Requires a running Jenkins-to-kind worker.</p>
@@ -82,6 +114,40 @@
         </form>
       </details>
       <p id="notice" role="status"></p>
+      <section class="panel preview-overview" id="run-overview" aria-labelledby="run-overview-title" hidden>
+        <div class="overview-heading">
+          <h2 id="run-overview-title">Run overview</h2>
+          <p id="overview-scope"></p>
+        </div>
+        <div class="overview-filters" role="group" aria-label="Filter recent runs by status">
+          <button type="button" data-run-filter="all" aria-controls="runs" aria-pressed="true">
+            <span class="overview-label">All runs</span><strong class="overview-count"></strong>
+          </button>
+          <button type="button" data-run-filter="active" aria-controls="runs" aria-pressed="false">
+            <span class="overview-label">In progress</span><strong class="overview-count"></strong>
+          </button>
+          <button type="button" data-run-filter="attention" aria-controls="runs" aria-pressed="false">
+            <span class="overview-label">Needs attention</span><strong class="overview-count"></strong>
+          </button>
+          <button type="button" data-run-filter="ready" aria-controls="runs" aria-pressed="false">
+            <span class="overview-label">Ready</span><strong class="overview-count"></strong>
+          </button>
+          <button type="button" data-run-filter="cleaned" aria-controls="runs" aria-pressed="false">
+            <span class="overview-label">Cleaned up</span><strong class="overview-count"></strong>
+          </button>
+        </div>
+        <div class="overview-insights">
+          <section aria-labelledby="attention-title">
+            <h3 id="attention-title">Where runs stopped</h3>
+            <ul id="attention-reasons"></ul>
+          </section>
+          <section aria-labelledby="report-time-title">
+            <h3 id="report-time-title">Request to build report</h3>
+            <p class="report-time" id="report-time"></p>
+            <p id="report-time-scope"></p>
+          </section>
+        </div>
+      </section>
       <div class="layout">
         <section class="panel" aria-labelledby="recent">
           <div class="section-head"><h2 id="recent">Recent runs</h2></div>
@@ -92,7 +158,7 @@
           <ul id="runs" aria-label="Recent runs"></ul>
         </section>
         <section class="panel details" id="details" aria-labelledby="details-title">
-          <h2 id="details-title">Run details</h2>
+          <h2 id="details-title" tabindex="-1">Run details</h2>
           <p id="placeholder">Select a run to see its evidence.</p>
           <div id="content"></div>
         </section>

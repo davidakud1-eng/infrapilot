@@ -65,9 +65,14 @@ class KindConnectionTest(unittest.TestCase):
             self.assertEqual(rejected.exception.status_code, 403)
             check.assert_not_called()
             response = Response()
-            check.return_value = {"project_id": "catalog-status"}
+            check.return_value = {
+                **self.connection.model_dump(), "project_id": "catalog-status",
+                "workflow_repository": "team/ci", "workflow_sha": "a" * 40, "namespace_uid": "kind-uid",
+            }
             result = api.onboarding_check_github_actions_kind(self.connection, request(b"http://localhost:8003"), response)
-            self.assertEqual(result, {"project_id": "catalog-status"})
+            self.assertEqual(result["project_id"], "catalog-status")
+            self.assertEqual(result["connection"].namespace_uid, "kind-uid")
+            self.assertEqual(result["connection"].repository, self.connection.repository)
             self.assertEqual(response.headers["Cache-Control"], "no-store")
             check.side_effect = subprocess.CalledProcessError(1, ["kubectl"], stderr="private command output")
             with self.assertRaises(HTTPException) as failure:

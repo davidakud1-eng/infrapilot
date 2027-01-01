@@ -8,12 +8,13 @@ from psycopg.types.json import Jsonb
 
 from infrapilot.catalog import jenkins_project
 from infrapilot.cleanup import cleanup_one
-from infrapilot.db import connect
+from infrapilot.db import bound_worker, connect
 from infrapilot.eks import deploy_eks, recover_eks, validate_local_api
 from infrapilot.evidence import IMAGE_REF
 from infrapilot.jenkins_flow import advance_jenkins
 from infrapilot.preflight import validate_target
 from infrapilot.preview import namespace_uid, validate_context
+from infrapilot.preview_setups import verify_worker, worker_configuration
 from infrapilot.worker import run_once
 
 TERMINAL_STAGES = ("ready", "blocked", "cancelled", "build_failed", "needs_review", "deployment_failed")
@@ -24,24 +25,24 @@ def validate_configuration(context, namespace):
     validate_target(context, namespace)
 
 
-def tick_preview(context, namespace, image_repository, *, github=None, eks=None, jenkins=None):
-    config = {"context": context, "namespace": namespace, "image_repository": image_repository}
-    if github is not None:
-        profile = "github-actions-eks" if eks is not None else "github-actions-kind"
-        config.update(github)
-    elif jenkins is not None:
-        profile = "jenkins-kind-connected"
-        config.update(jenkins)
+def tick_preview(context, namespace, image_repository, *, github=None, eks=None, jenkins=None, setup=None):
+    profile, config = worker_configuration(context, namespace, image_repository, github=github, eks=eks, jenkins=jenkins)
+    if jenkins is not None:
         validate_local_api(context)
-    else:
-        profile = "jenkins-eks" if eks is not None else "jenkins-kind"
-    if eks is not None:
-        config.update(eks)
+    if setup is not None:
+        verify_worker(setup, profile, config)
+    setup_id = setup["id"] if setup else None
+    with bound_worker(setup_id):
+        advance_queue(profile, config, github=github is not None, kind_ci=eks is None, setup_id=setup_id)
+
+
+def advance_queue(profile, config, *, github, kind_ci, setup_id):
+    context, namespace = config["context"], config["namespace"]
     if config.get("namespace_uid") and namespace_uid(context, namespace) != config["namespace_uid"]:
         raise ValueError("The Kubernetes namespace identity changed. Review the worker target.")
 
-    repository = config["jenkins_repository"] if jenkins is not None else None
-    project_id = config.get("project_id") if github is not None else None
+    repository = config.get("jenkins_repository") if setup_id or profile == "jenkins-kind-connected" else None
+    project_id = config.get("project_id") if github else None
     generated_kind = profile == "github-actions-kind" and config.get("workflow_mode") == "generated"
     workflow_filter = str(generated_kind).lower() if profile == "github-actions-kind" else None
     target = {key: value for key, value in config.items() if key != "jenkins_token_file"}
@@ -49,9 +50,9 @@ def tick_preview(context, namespace, image_repository, *, github=None, eks=None,
                 "github-actions-eks": 4, "jenkins-kind-connected": 5}[profile]
     with connect() as conn:
         # A distinct lock from the per-run deploy/recovery lock.
-        if not conn.execute(
-            "SELECT pg_try_advisory_lock(117649, %s) AS acquired", (lock_key,),
-        ).fetchone()["acquired"]:
+        lock = (conn.execute("SELECT pg_try_advisory_lock(hashtextextended(%s, 117649)) AS acquired", (str(setup_id),))
+                if setup_id else conn.execute("SELECT pg_try_advisory_lock(117649, %s) AS acquired", (lock_key,)))
+        if not lock.fetchone()["acquired"]:
             return
         conn.commit()
         options = {key: config[key] for key in ("release_policy", "preview_job_name") if key in config}
@@ -61,6 +62,8 @@ def tick_preview(context, namespace, image_repository, *, github=None, eks=None,
             options["project_id"] = project_id
         if generated_kind:
             options["generated_workflow"] = True
+        if setup_id:
+            options["setup_id"] = setup_id
         run_once(profile=profile, **options)
         cleanup_one(context, namespace)
         run = conn.execute(
@@ -68,13 +71,14 @@ def tick_preview(context, namespace, image_repository, *, github=None, eks=None,
             SELECT runs.id, runs.request, runs.plan, runs.automation, deployment.status AS deployment_status
             FROM runs LEFT JOIN preview_deployments AS deployment ON deployment.run_id = runs.id
             WHERE runs.status = 'planned' AND runs.request->>'profile' = %s
+              AND runs.setup_id IS NOT DISTINCT FROM %s::uuid
               AND (%s::text IS NULL OR runs.request->>'repository' = %s)
               AND (%s::text IS NULL OR runs.request->>'project_id' = %s)
               AND (%s::text IS NULL OR COALESCE(runs.request->>'generated_workflow', 'false') = %s)
               AND NOT (COALESCE(runs.automation->>'stage', '') = ANY(%s))
             ORDER BY runs.updated_at, runs.id LIMIT 1
             """,
-            (profile, repository, repository, project_id, project_id, workflow_filter, workflow_filter, list(TERMINAL_STAGES)),
+            (profile, setup_id, repository, repository, project_id, project_id, workflow_filter, workflow_filter, list(TERMINAL_STAGES)),
         ).fetchone()
         conn.commit()
         if run is None:
@@ -91,7 +95,7 @@ def tick_preview(context, namespace, image_repository, *, github=None, eks=None,
             # Keep the receipt and dispatch timestamp through deployment and recovery.
             durable_fields = (
                 "github_run_id", "github_url", "github_started_at", "github_workflow_sha", "jenkins_image_repository",
-                "github_report_retries", "github_report_retry_at",
+                "github_report_retries", "github_report_retry_at", "github_attempt",
             )
             for key in durable_fields:
                 if key in previous and key not in result:
@@ -100,7 +104,7 @@ def tick_preview(context, namespace, image_repository, *, github=None, eks=None,
 
         checkpoint(previous)
         try:
-            result = advance_preview(run, config, previous, checkpoint, github=github is not None, kind_ci=eks is None)
+            result = advance_preview(run, config, previous, checkpoint, github=github, kind_ci=kind_ci)
         except (ValueError, OSError, subprocess.SubprocessError) as error:
             detail = str(error) if isinstance(error, ValueError) else type(error).__name__
             result = {"stage": "needs_review", "detail": detail}

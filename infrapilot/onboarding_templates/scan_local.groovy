@@ -12,4 +12,9 @@
                         printf '%s' "$image" > .infrapilot-release/local-image
                 '''
             }
+            post {
+                always {
+                    archiveArtifacts artifacts: '.infrapilot-release/trivy-local.json', allowEmptyArchive: true, followSymlinks: false
+                }
+            }
         }

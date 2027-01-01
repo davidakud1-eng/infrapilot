@@ -148,6 +148,8 @@ class BootstrapFlowTest(unittest.TestCase):
             with self.assertRaisesRegex(ValueError, "Vault could not be unlocked"):
                 flow.apply_plan(self.run, digest, vault_password_file=password_file)
         check.assert_called_once_with(self.root, password_file)
+        progress = json.loads((self.run / "provisioning-progress.json").read_text(encoding="utf-8"))
+        self.assertEqual((progress["phase"], progress["status"]), ("preflight", "stopped"))
         self.assertEqual(self.events, ["init", "plan"])
         checkpoint = json.loads((self.run / "bootstrap.json").read_text())
         self.assertEqual(checkpoint["stage"], "planned")

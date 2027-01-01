@@ -8,6 +8,10 @@ version = "0.17.0"
 requires-python = ">=3.11"
 dependencies = ["fastapi>=0.115,<1", "uvicorn>=0.34,<1", "psycopg[binary]>=3.2,<4", "PyYAML>=6,<7", "python-hcl2>=7,<8"]
 
+[project.optional-dependencies]
+# Supported FastAPI versions use either HTTPX or HTTPX2 for TestClient.
+test = ["httpx>=0.28,<1", "httpx2>=2,<3"]
+
 [project.scripts]
 infrapilot = "infrapilot.cli:main"
 

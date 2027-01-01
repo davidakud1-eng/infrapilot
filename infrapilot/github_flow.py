@@ -170,12 +170,12 @@ def check_kind_connection(connection):
     validate_target(connection.context, connection.namespace)
     workflow = review_workflow(connection)
     validate_local_api(connection.context)
-    namespace_uid(connection.context, connection.namespace)
+    uid = namespace_uid(connection.context, connection.namespace)
     if check_target(connection.context, connection.namespace)["authorization"] != "allowed":
         raise ValueError("The kind namespace does not grant the preview deployment and cleanup permissions.")
     if connection.image_pull_secret:
         validate_pull_secret(connection)
-    return {**connection.model_dump(exclude_none=True), **workflow}
+    return {**connection.model_dump(exclude_none=True), **workflow, "namespace_uid": uid}
 
 
 def configure_reviewed_github_kind(connection):
@@ -288,7 +288,7 @@ def advance(run, config, previous, checkpoint, project):
         }
 
     now = time.time()
-    if now - previous["github_started_at"] > BUILD_TIMEOUT:
+    if "github_attempt" not in previous and now - previous["github_started_at"] > BUILD_TIMEOUT:
         return {"stage": "needs_review", "detail": "Timed out waiting for the recorded GitHub Actions run."}
     if now < previous.get("github_report_retry_at", 0):
         return previous
@@ -303,9 +303,14 @@ def advance(run, config, previous, checkpoint, project):
         revision = previous.get("github_workflow_sha", "")
         if not re.fullmatch(r"[a-f0-9]{40}", revision):
             raise ValueError("The recorded build is missing its approved workflow revision.")
-    validate_run(build, build_id, repository, revision, **({"workflow": workflow} if generated else {}))
+    attempt = validate_run(build, build_id, repository, revision, **({"workflow": workflow} if generated else {}))
+    if previous.get("github_attempt", attempt) != attempt:
+        return {"stage": "needs_review", "detail": "The GitHub build was rerun after InfraPilot recorded its attempt."}
     if build.get("status") != "completed":
         return {"stage": "building" if build.get("status") == "in_progress" else "queued"}
+    if "github_attempt" not in previous:
+        previous["github_attempt"] = attempt
+        checkpoint(previous)
     if build.get("conclusion") != "success":
         if build.get("conclusion") == "cancelled":
             return {"stage": "cancelled"}
@@ -313,13 +318,14 @@ def advance(run, config, previous, checkpoint, project):
 
     try:
         report, provenance = fetch_report(
-            build_id, metadata=api, project=project,
+            build_id, metadata=api, project=project, expected_attempt=attempt,
             **({"workflow_pin": (repository, revision, workflow)} if generated else {}),
         )
     except ReportDownloadUnavailable as error:
         retries = previous.get("github_report_retries", 0)
         if retries == len(REPORT_RETRY_DELAYS):
-            return {"stage": "needs_review", "detail": f"{error} The worker exhausted the report download retries."}
+            return {"stage": "needs_review", "report_retry_exhausted": True,
+                    "detail": f"{error} The worker exhausted the report download retries."}
         return {
             "stage": "retrying_report",
             "detail": f"{error} Retrying the report for GitHub run {build_id}.",

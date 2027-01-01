@@ -160,7 +160,10 @@ def managed_pipeline_values(request, legacy, render):
         verify.append(render("sonar_gate.groovy", values).rstrip())
 
     def scan(file, source):
-        command = render("trivy_command.groovy", values | {"TRIVY_SOURCE": source}).rstrip()
+        artifact = "trivy-local.json" if source == "docker" else "trivy-published.json"
+        command = render("trivy_command.groovy", values | {
+            "TRIVY_SOURCE": source, "TRIVY_ARTIFACT": artifact,
+        }).rstrip()
         return render(file, values | {"TRIVY_COMMAND": command}).rstrip()
 
     artifactory = ""
@@ -177,6 +180,14 @@ def managed_pipeline_values(request, legacy, render):
         "LOCAL_SCAN": scan("scan_local.groovy", "docker") + "\n\n",
         "PUBLISH_IMAGE": render("publish_image.groovy", values | {
             "ARCHIVE": "",
+            "SCAN_POST": (
+                "            post {\n"
+                "                always {\n"
+                "                    archiveArtifacts artifacts: '.infrapilot-release/trivy-published.json',"
+                " allowEmptyArchive: true, followSymlinks: false\n"
+                "                }\n"
+                "            }\n"
+            ),
             "IMAGE_SCAN": scan("scan_digest.groovy", "remote"),
             "IMAGE_TO_PUSH": '"$(cat .infrapilot-release/local-image)"',
         }).rstrip(),

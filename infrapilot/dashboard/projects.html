@@ -1,0 +1,64 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>Projects · InfraPilot</title>
+  <link rel="stylesheet" href="/dashboard/assets/dashboard.css?v=projects-workspace-1">
+  <script defer src="/dashboard/assets/setup-drafts.js?v=1"></script>
+  <script defer src="/dashboard/assets/projects.js?v=2"></script>
+</head>
+<body class="app-shell">
+  <aside class="app-sidebar" aria-label="Main navigation">
+    <a class="app-brand" href="/workspace/projects" aria-label="InfraPilot Projects">
+      <span class="app-brand-mark" aria-hidden="true">IP</span>
+      <span><strong>InfraPilot</strong><small>Platform workspace</small></span>
+    </a>
+    <nav>
+      <p class="nav-label">Workspace</p>
+      <a href="/workspace/projects" aria-current="page"><span data-icon="projects" aria-hidden="true"></span>Projects</a>
+      <a href="/dashboard"><span data-icon="play" aria-hidden="true"></span>Preview runs</a>
+      <a href="/onboarding"><span data-icon="layers" aria-hidden="true"></span>Project setup</a>
+    </nav>
+  </aside>
+
+  <div class="app-workspace">
+    <header class="app-topbar">
+      <div class="breadcrumbs"><span>Workspace</span><span aria-hidden="true">/</span><strong>Projects</strong></div>
+    </header>
+    <main class="app-content projects-content">
+      <div class="page-heading">
+        <div><h1>Projects</h1><p>Set up an application or start a preview for one you already use.</p></div>
+        <a class="button primary" id="add-project" href="/onboarding?new=1">Add project</a>
+      </div>
+      <p id="projects-notice" role="status">Loading projects…</p>
+
+      <section class="panel projects-empty" id="projects-empty" hidden aria-labelledby="projects-empty-title">
+        <h2 id="projects-empty-title">Your first project</h2>
+        <p>Choose an app repository, build provider, and deployment target. After your first preview reaches Ready, save its setup from Preview runs to reuse it here.</p>
+      </section>
+
+      <section class="projects-section" id="registered-setups" hidden aria-labelledby="registered-setups-title">
+        <h2 id="registered-setups-title">Preview setups</h2>
+        <ul class="project-grid" id="registered-setups-list"></ul>
+      </section>
+
+      <section class="projects-section" id="saved-setups" hidden aria-labelledby="saved-setups-title">
+        <h2 id="saved-setups-title">Saved preview setups</h2>
+        <ul class="project-grid" id="saved-setups-list"></ul>
+      </section>
+
+      <section class="projects-section" id="setup-drafts" hidden aria-labelledby="setup-drafts-title">
+        <h2 id="setup-drafts-title">Setup drafts on this browser</h2>
+        <ul class="project-grid" id="setup-drafts-list"></ul>
+      </section>
+
+      <section class="projects-section" id="project-catalog" hidden aria-labelledby="project-catalog-title">
+        <h2 id="project-catalog-title">Project catalog</h2>
+        <p>Choose an app and a workflow that has a running worker.</p>
+        <ul class="project-grid" id="project-catalog-list"></ul>
+      </section>
+    </main>
+  </div>
+</body>
+</html>

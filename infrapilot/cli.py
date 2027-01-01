@@ -24,12 +24,13 @@ def main():
         help="Simulated local release check result for newly planned runs.",
     )
     submit = commands.add_parser("submit")
-    submit.add_argument("repository")
+    submit.add_argument("repository", nargs="?")
     submit.add_argument("commit")
-    submit.add_argument("--expires-in-hours", type=int, default=8)
+    submit.add_argument("--expires-in-hours", type=int)
+    submit.add_argument("--setup-id", type=UUID, help="Use a registered preview setup.")
     submit.add_argument("--key")
     submit.add_argument("--generated-workflow", action="store_true", help="Use the generated repository-local GitHub Actions workflow.")
-    submit.add_argument("--profile", choices=("local-preview", "jenkins-kind", "jenkins-kind-connected", "github-actions-kind", "github-actions-eks", "jenkins-eks"), default="local-preview")
+    submit.add_argument("--profile", choices=("local-preview", "jenkins-kind", "jenkins-kind-connected", "github-actions-kind", "github-actions-eks", "jenkins-eks"), default=None)
     status = commands.add_parser("status")
     status.add_argument("run_id", type=UUID)
     deploy = commands.add_parser("deploy-local")
@@ -84,6 +85,9 @@ def main():
     for name in (*legacy_workers, *connected_workers):
         preview_worker = commands.add_parser(name)
         preview_worker.add_argument("--once", action="store_true")
+        preview_worker.add_argument("--register-setup", metavar="NAME", help="Register this verified connection and handle only its previews.")
+        preview_worker.add_argument("--setup-lifetime", type=int, default=8, metavar="HOURS",
+                                    help="Default preview lifetime for a registered setup.")
         if name in connected_workers:
             preview_worker.add_argument("--connection-config", type=Path, required=True,
                                         help="Use the verified connection settings downloaded from Project Setup.")
@@ -284,6 +288,7 @@ def main():
 
     if args.command in (*legacy_workers, *connected_workers):
         from infrapilot.automation import tick_preview, validate_configuration
+        from infrapilot.preview_setups import register, worker_configuration
 
         github = eks = jenkins_connection = None
         try:
@@ -311,9 +316,6 @@ def main():
                 else:
                     jenkins_connection = configure_jenkins_kind(platform)
                     args.image_repository = platform.image_repository
-                if args.check_only:
-                    print("Verified the build provider and Kubernetes target. No preview was started.")
-                    return
             elif args.command == "worker-jenkins-eks":
                 from infrapilot.jenkins_eks import ExistingPlatform, configuration as eks_configuration, configure_existing_platform
 
@@ -338,9 +340,6 @@ def main():
                         args.bootstrap_run_dir, args.context, args.namespace, args.image_repository,
                         project_config=args.project_config, existing_cluster_arn=args.existing_cluster_arn,
                     )
-                if args.check_only:
-                    print("Verified the Jenkins preview job and EKS namespace. No preview was started.")
-                    return
             elif args.command == "worker-github-actions-kind":
                 from infrapilot.eks import validate_local_api
                 from infrapilot.github_flow import ReviewedKindConnection, configuration, configure_reviewed_github_kind
@@ -358,16 +357,26 @@ def main():
                     validate_configuration(args.context, args.namespace)
                     github = configuration(args.image_repository, args.image_pull_secret)
                     validate_local_api(args.context)
-                if args.check_only:
-                    print("Verified the GitHub Actions kind worker configuration. No preview was started.")
-                    return
             else:
                 validate_configuration(args.context, args.namespace)
+
+            setup = None
+            if args.register_setup:
+                profile, config = worker_configuration(
+                    args.context, args.namespace, args.image_repository, github=github, eks=eks, jenkins=jenkins_connection,
+                )
+                setup = register(args.register_setup, profile, config, args.setup_lifetime)
+                print(f"Registered preview setup: {setup['name']} ({setup['id']}). Open Projects to queue a preview.", flush=True)
+            if getattr(args, "check_only", False):
+                print("Verified the build provider and Kubernetes target. No preview was started.")
+                return
         except (ValueError, OSError, subprocess.SubprocessError) as error:
             parser.error(str(error))
         while True:
             try:
                 options = {"jenkins": jenkins_connection} if jenkins_connection is not None else {}
+                if setup is not None:
+                    options["setup"] = setup
                 tick_preview(args.context, args.namespace, args.image_repository, github=github, eks=eks, **options)
             except (ValueError, OSError, subprocess.SubprocessError) as error:
                 detail = str(error) if isinstance(error, ValueError) else type(error).__name__
@@ -559,13 +568,19 @@ def main():
 
     base_url = os.environ.get("INFRAPILOT_API_URL", "http://127.0.0.1:8000").rstrip("/")
     if args.command == "submit":
-        payload = {
-            "repository": args.repository,
-            "commit": args.commit,
-            "expires_in_hours": args.expires_in_hours,
-            "profile": args.profile,
-            **({"generated_workflow": True} if args.generated_workflow else {}),
-        }
+        if args.setup_id and (args.repository or args.profile or args.generated_workflow):
+            parser.error("A registered setup supplies the repository and workflow. Provide only the commit with --setup-id.")
+        if not args.setup_id and not args.repository:
+            parser.error("Provide a repository or choose --setup-id.")
+        payload = {"commit": args.commit}
+        if args.expires_in_hours is not None:
+            payload["expires_in_hours"] = args.expires_in_hours
+        if args.setup_id:
+            payload["setup_id"] = str(args.setup_id)
+        else:
+            payload.update(repository=args.repository, profile=args.profile or "local-preview")
+            if args.generated_workflow:
+                payload["generated_workflow"] = True
         request = Request(
             base_url + "/runs",
             data=json.dumps(payload).encode(),

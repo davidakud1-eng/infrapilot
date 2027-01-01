@@ -102,6 +102,9 @@ class ManagedReleaseTest(unittest.TestCase):
         self.assertIn('docker tag "$(cat .infrapilot-release/local-image)"', script)
         self.assertIn("--image-src docker", script)
         self.assertIn("--image-src remote", script)
+        for report_path in ("target/site/jacoco/jacoco.xml", ".infrapilot-release/trivy-local.json",
+                            ".infrapilot-release/trivy-published.json"):
+            self.assertIn(f"archiveArtifacts artifacts: '{report_path}'", script)
         verify = script.split("<<'PY_VERIFY'\n", 1)[1].split("\nPY_VERIFY", 1)[0]
         finish = script.split("<<'PY_RELEASE'\n", 1)[1].split("\nPY_RELEASE", 1)[0]
 

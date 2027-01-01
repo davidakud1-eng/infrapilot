@@ -10,18 +10,19 @@ import yaml
 from fastapi import FastAPI, Header, HTTPException, Query, Request, Response
 from fastapi.exception_handlers import request_validation_exception_handler
 from fastapi.exceptions import RequestValidationError
-from fastapi.responses import FileResponse, JSONResponse, PlainTextResponse
+from fastapi.responses import FileResponse, JSONResponse, PlainTextResponse, RedirectResponse
 from fastapi.staticfiles import StaticFiles
+from psycopg.errors import UndefinedTable
 from psycopg.types.json import Jsonb
 from pydantic import BaseModel, ConfigDict, Field, SecretStr
 
-from infrapilot import catalog
+from infrapilot import catalog, ci_inspection, preview_setups, registry_inventory, run_recovery, saved_projects
 from infrapilot.ansible_sources import MissingCheckout
 from infrapilot.bootstrap_vault import MAX_VAULT_BASE64, VAULT_VARIABLE, decode_uploaded_vault, pinned_inventory_vault
 from infrapilot.db import connect
 from infrapilot.generated_github_workflow import generated_project
 from infrapilot.github_connections import ConnectionName, GitHubSelection, public_connections
-from infrapilot.github_flow import EksConnection, KindConnection, check_kind_connection, review_eks_connection
+from infrapilot.github_flow import EksConnection, KindConnection, ReviewedKindConnection, check_kind_connection, review_eks_connection
 from infrapilot.github_eks_setup import ActionsEKSSetup, review_setup, setup_bundle
 from infrapilot.github_kind_setup import (
     GitHubKindSetup, review_kind_setup as review_github_kind_setup, setup_bundle as github_kind_bundle,
@@ -64,6 +65,16 @@ async def validation_error(request: Request, error: RequestValidationError):
     return await request_validation_exception_handler(request, error)
 
 
+@app.get("/", include_in_schema=False)
+def workspace_home():
+    return RedirectResponse("/workspace/projects")
+
+
+@app.get("/workspace/projects", include_in_schema=False)
+def workspace_projects():
+    return FileResponse(DASHBOARD / "projects.html", media_type="text/html", headers={"Cache-Control": "no-cache"})
+
+
 @app.get("/dashboard", include_in_schema=False)
 def dashboard():
     return FileResponse(DASHBOARD / "index.html", media_type="text/html")
@@ -76,6 +87,7 @@ class PreviewRequest(BaseModel):
         default=None, max_length=180, pattern=r"^[A-Za-z0-9_-]+/[A-Za-z0-9_.-]+$"
     )
     project_id: str | None = Field(default=None, pattern=r"^[a-z0-9]+(?:-[a-z0-9]+)*$", max_length=80)
+    setup_id: Annotated[UUID, Field(strict=False)] | None = None
     generated_workflow: bool = False
     commit: str = Field(pattern=r"^[0-9a-f]{40}$")
     profile: Literal["local-preview", "jenkins-kind", "jenkins-kind-connected", "github-actions-kind", "github-actions-eks", "jenkins-eks"] = "local-preview"
@@ -174,7 +186,11 @@ def onboarding_check_github_actions_kind(connection: KindConnection, request: Re
     validate_onboarding_origin(request)
     response.headers["Cache-Control"] = "no-store"
     try:
-        return check_kind_connection(connection)
+        result = check_kind_connection(connection)
+        reviewed = ReviewedKindConnection.model_validate({
+            key: result[key] for key in ReviewedKindConnection.model_fields if key in result
+        })
+        return {**result, "connection": reviewed}
     except ValueError as error:
         raise HTTPException(422, str(error)) from error
     except (OSError, subprocess.SubprocessError) as error:
@@ -667,13 +683,20 @@ def bundle_download(request, content):
 
 @app.get("/projects")
 def list_projects():
-    return [
-        {
-            "id": key, "name": project.name, "profile": f"{project.provider}-kind",
+    entries = []
+    for key, project in catalog.projects().items():
+        repository = project.repository
+        if repository == "@workflow":
+            try:
+                repository = catalog.resolve(key)["repository"]
+            except ValueError:
+                repository = None
+        entries.append({
+            "id": key, "name": project.name, "repository": repository,
+            "profile": f"{project.provider}-kind",
             "profiles": [f"{project.provider}-kind", f"{project.provider}-eks"] + (["jenkins-kind"] if project.jenkins else []),
-        }
-        for key, project in catalog.projects().items()
-    ]
+        })
+    return entries
 
 
 @app.post("/runs", status_code=202)
@@ -684,11 +707,27 @@ def submit(
     key: Annotated[str, Header(alias="Idempotency-Key", min_length=1, max_length=128)],
 ):
     validate_browser_origin(http_request)
+    setup_id = request.setup_id
+    if setup_id is not None:
+        if http_request.client is None or http_request.client.host not in {"127.0.0.1", "::1"}:
+            raise HTTPException(403, "Submit setup-bound previews from the local InfraPilot host.")
+        if request.model_fields_set & {"repository", "profile", "project_id", "generated_workflow"}:
+            raise HTTPException(422, "The registered setup supplies the repository and workflow.")
+        setup = preview_setups.find(setup_id)
+        if setup is None:
+            raise HTTPException(404, "Preview setup not found.")
+        generated = setup["generated_workflow"]
+        request = request.model_copy(update={
+            "repository": setup["repository"], "profile": setup["profile"], "generated_workflow": generated,
+            "project_id": None if generated else setup["project_id"],
+            "expires_in_hours": request.expires_in_hours if "expires_in_hours" in request.model_fields_set
+            else setup["expires_in_hours"],
+        })
     if request.profile in {"jenkins-eks", "github-actions-eks", "jenkins-kind-connected"} and (
         http_request.client is None or http_request.client.host not in {"127.0.0.1", "::1"}
     ):
         raise HTTPException(403, "Submit connected previews from the local InfraPilot host.")
-    payload = request.model_dump(exclude={"project_id", "generated_workflow"})
+    payload = request.model_dump(exclude={"project_id", "generated_workflow", "setup_id"})
     if request.generated_workflow:
         if request.profile not in {"github-actions-eks", "github-actions-kind"} or not request.repository or request.project_id:
             raise HTTPException(422, "Choose a GitHub Actions preview and provide the repository for a generated workflow.")
@@ -718,32 +757,55 @@ def submit(
     with connect() as conn:
         row = conn.execute(
             """
-            INSERT INTO runs (id, request_key, request, status)
-            VALUES (%s, %s, %s, 'queued')
+            INSERT INTO runs (id, request_key, request, status, setup_id)
+            VALUES (%s, %s, %s, 'queued', %s)
             ON CONFLICT (request_key) DO NOTHING
             RETURNING *
             """,
-            (uuid4(), key, Jsonb(payload)),
+            (uuid4(), key, Jsonb(payload), setup_id),
         ).fetchone()
         if row is None:
             row = conn.execute(
                 "SELECT * FROM runs WHERE request_key = %s", (key,)
             ).fetchone()
-            if row["request"] != payload:
+            if row["request"] != payload or row.get("setup_id") != setup_id:
                 raise HTTPException(409, "Idempotency key already used for a different request")
     response.headers["Location"] = f"/runs/{row['id']}"
     return public_run(row)
 
 
+# Scope by the repository and, for catalog apps sharing a repository, the catalog ID.
+# Older default-app GitHub runs predate the explicit catalog field.
+RUN_HISTORY_SCOPE = """
+    (%s::text IS NULL OR lower(runs.request->>'repository') = lower(%s))
+    AND (%s::text IS NULL OR runs.request->>'project_id' = %s
+         OR (%s = %s AND runs.request->>'project_id' IS NULL
+             AND runs.request->>'profile' = 'github-actions-kind'))
+    AND (%s::uuid IS NULL OR runs.setup_id = %s)
+"""
+HistoryRepository = Annotated[str | None, Query(max_length=180, pattern=r"^[A-Za-z0-9_-]+/[A-Za-z0-9_.-]+$")]
+HistoryProject = Annotated[str | None, Query(max_length=80, pattern=r"^[a-z0-9]+(?:-[a-z0-9]+)*$")]
+
+
+def history_parameters(repository, project_id, setup_id=None):
+    return repository, repository, project_id, project_id, project_id, catalog.DEFAULT_PROJECT, setup_id, setup_id
+
+
 @app.get("/runs")
-def list_runs(limit: Annotated[int, Query(ge=1, le=100)] = 30):
+def list_runs(
+    limit: Annotated[int, Query(ge=1, le=100)] = 30,
+    repository: HistoryRepository = None,
+    project_id: HistoryProject = None,
+    setup_id: UUID | None = None,
+):
     with connect() as conn:
         return conn.execute(
-            """
-            SELECT runs.id, runs.request->>'repository' AS repository,
+            f"""
+            SELECT runs.id, runs.setup_id, setup.name AS setup_name, runs.request->>'repository' AS repository,
                    runs.request->>'commit' AS commit, runs.status, runs.created_at,
                    runs.automation->>'stage' AS automation_stage,
                    deployment.status AS deployment_status, deployment.cleanup_status, deployment.end_requested_at,
+                   deployment.expires_at, build.recorded_at AS build_evidence_recorded_at,
                    deployment.result->>'recovery' AS recovery_status,
                    submission.status AS submission_status, submission.queue_state,
                    submission.build_result,
@@ -752,9 +814,11 @@ def list_runs(limit: Annotated[int, Query(ge=1, le=100)] = 30):
             LEFT JOIN preview_deployments AS deployment ON deployment.run_id = runs.id
             LEFT JOIN jenkins_submissions AS submission ON submission.run_id = runs.id
             LEFT JOIN ci_evidence AS build ON build.run_id = runs.id
+            LEFT JOIN preview_setups AS setup ON setup.id = runs.setup_id
+            WHERE {RUN_HISTORY_SCOPE}
             ORDER BY runs.created_at DESC, runs.id DESC LIMIT %s
             """,
-            (limit,),
+            (*history_parameters(repository, project_id, setup_id), limit),
         ).fetchall()
 
 
@@ -796,27 +860,122 @@ def open_preview(run_id: UUID, request: Request):
 
 
 @app.get("/runs/{run_id}")
-def get_run(run_id: UUID):
+def get_run(
+    run_id: UUID, repository: HistoryRepository = None, project_id: HistoryProject = None,
+    setup_id: UUID | None = None,
+):
     with connect() as conn:
         row = conn.execute(
-            """
+            f"""
             SELECT runs.*, (
+                SELECT jsonb_build_object(
+                    'id', setup.id, 'name', setup.name, 'context', setup.target->>'context',
+                    'namespace', setup.target->>'namespace', 'eks_cluster_arn', setup.target->>'eks_cluster_arn',
+                    'jenkins_job', setup.target->>'jenkins_job', 'workflow_repository', setup.target->>'repository'
+                ) FROM preview_setups AS setup WHERE setup.id = runs.setup_id
+            ) AS setup, (
                 SELECT to_jsonb(deployment) - 'run_id'
                 FROM preview_deployments AS deployment WHERE deployment.run_id = runs.id
-            ) AS deployment, (
-                SELECT build.evidence FROM ci_evidence AS build WHERE build.run_id = runs.id
-            ) AS build_evidence, (
+            ) AS deployment, build.evidence AS build_evidence,
+            build.recorded_at AS build_evidence_recorded_at, (
                 SELECT to_jsonb(submission) - 'run_id' FROM jenkins_submissions AS submission
                 WHERE submission.run_id = runs.id
             ) AS jenkins_submission
-            FROM runs WHERE id = %s
+            FROM runs LEFT JOIN ci_evidence AS build ON build.run_id = runs.id
+            WHERE runs.id = %s AND {RUN_HISTORY_SCOPE}
             """,
-            (run_id,),
+            (run_id, *history_parameters(repository, project_id, setup_id)),
         ).fetchone()
     if row is None:
         raise HTTPException(404, "Run not found")
-    return public_run(row)
+    result = public_run(row)
+    result["artifactory_inventory"] = registry_inventory.artifactory_enabled(row)
+    return result
 
 
 def public_run(row):
     return {key: value for key, value in row.items() if key != "request_key"}
+
+
+def validate_preview_dashboard(request: Request):
+    validate_browser_origin(request, required=True)
+    if request.client is None or request.client.host not in {"127.0.0.1", "::1"}:
+        raise HTTPException(403, "Open Preview runs from the local InfraPilot host.", headers=NO_CACHE)
+
+
+@app.post("/runs/{run_id}/inspect-ci")
+def inspect_ci(run_id: UUID, request: Request, response: Response, action: Literal["artifacts", "log"]):
+    validate_preview_dashboard(request)
+    response.headers.update(NO_CACHE)
+    run = get_run(run_id)
+    try:
+        if action == "artifacts":
+            return {"artifacts": ci_inspection.ci_artifacts(run)}
+        return ci_inspection.analyze_ci_log(run)
+    except ValueError as error:
+        raise HTTPException(422, str(error), headers=NO_CACHE) from error
+
+
+@app.post("/runs/{run_id}/registry-inventory")
+def inventory_page(
+    run_id: UUID, request: Request, response: Response, registry: Literal["dockerhub", "artifactory"],
+    page: Annotated[int, Query(ge=1, le=100)] = 1,
+):
+    validate_preview_dashboard(request)
+    response.headers.update(NO_CACHE)
+    run = get_run(run_id)
+    try:
+        if registry == "dockerhub":
+            return registry_inventory.docker_inventory(run, page)
+        return registry_inventory.artifactory_inventory(run, page)
+    except ValueError as error:
+        raise HTTPException(422, str(error), headers=NO_CACHE) from error
+
+
+@app.post("/runs/{run_id}/retry-report", status_code=202)
+def resume_report(run_id: UUID, request: Request, response: Response):
+    validate_preview_dashboard(request)
+    response.headers.update(NO_CACHE)
+    if not run_recovery.retry_report(run_id):
+        raise HTTPException(409, "This run is no longer waiting for a manual report retry.", headers=NO_CACHE)
+    return {"id": run_id, "status": "retrying_report"}
+
+
+@app.post("/saved-preview-projects/list")
+def list_saved_preview_projects(request: Request, response: Response):
+    validate_preview_dashboard(request)
+    response.headers.update(NO_CACHE)
+    try:
+        return saved_projects.listing()
+    except UndefinedTable as error:
+        raise HTTPException(503, "Run infrapilot init-db to enable saved preview projects.", headers=NO_CACHE) from error
+
+
+@app.post("/runs/{run_id}/save-project")
+def save_preview_project(run_id: UUID, request: Request, response: Response):
+    validate_preview_dashboard(request)
+    response.headers.update(NO_CACHE)
+    try:
+        return saved_projects.save(get_run(run_id))
+    except ValueError as error:
+        raise HTTPException(422, str(error), headers=NO_CACHE) from error
+    except UndefinedTable as error:
+        raise HTTPException(503, "Run infrapilot init-db to enable saved preview projects.", headers=NO_CACHE) from error
+
+
+@app.delete("/saved-preview-projects/{saved_id}", status_code=204)
+def remove_saved_preview_project(saved_id: UUID, request: Request, response: Response):
+    validate_preview_dashboard(request)
+    response.headers.update(NO_CACHE)
+    if not saved_projects.remove(saved_id):
+        raise HTTPException(404, "Saved project not found.", headers=NO_CACHE)
+
+
+@app.post("/preview-setups/list")
+def list_preview_setups(request: Request, response: Response):
+    validate_preview_dashboard(request)
+    response.headers.update(NO_CACHE)
+    try:
+        return [preview_setups.public_setup(setup) for setup in preview_setups.listing()]
+    except UndefinedTable as error:
+        raise HTTPException(503, "Run infrapilot init-db to enable registered preview setups.", headers=NO_CACHE) from error

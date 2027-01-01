@@ -4,23 +4,26 @@
   <meta charset="utf-8">
   <meta name="viewport" content="width=device-width, initial-scale=1">
   <title>Set up a project · InfraPilot</title>
-  <link rel="stylesheet" href="/dashboard/assets/dashboard.css?v=pair-confirmation-1">
-  <script defer src="/dashboard/assets/onboarding.js?v=github-kind-generated-1"></script>
+  <link rel="stylesheet" href="/dashboard/assets/dashboard.css?v=projects-workspace-1">
+  <script defer src="/dashboard/assets/setup-drafts.js?v=1"></script>
+  <script defer src="/dashboard/assets/onboarding.js?v=projects-workspace-1"></script>
   <script defer src="/dashboard/assets/source-picker.js?v=handoff-scope-1"></script>
   <script defer src="/dashboard/assets/bootstrap-secrets.js?v=jenkins-bot-1"></script>
   <script defer src="/dashboard/assets/terraform-discovery.js?v=handoff-scope-1"></script>
   <script defer src="/dashboard/assets/attached-eks.js?v=1"></script>
   <script defer src="/dashboard/assets/terraform-handoff.js?v=3"></script>
-  <script defer src="/dashboard/assets/existing-platform.js?v=managed-pair-jenkins-1"></script>
+  <script defer src="/dashboard/assets/existing-platform.js?v=registered-setup-1"></script>
+  <script defer src="/dashboard/assets/provisioning-progress.js?v=1"></script>
 </head>
 <body class="app-shell onboarding-shell">
   <aside class="app-sidebar" aria-label="Main navigation">
-    <a class="app-brand" href="/dashboard" aria-label="InfraPilot dashboard">
+    <a class="app-brand" href="/workspace/projects" aria-label="InfraPilot Projects">
       <span class="app-brand-mark" aria-hidden="true">IP</span>
       <span><strong>InfraPilot</strong><small>Platform workspace</small></span>
     </a>
     <nav>
       <p class="nav-label">Workspace</p>
+      <a href="/workspace/projects"><span data-icon="projects" aria-hidden="true"></span>Projects</a>
       <a href="/dashboard"><span data-icon="play" aria-hidden="true"></span>Preview runs</a>
       <a href="/onboarding" aria-current="page"><span data-icon="layers" aria-hidden="true"></span>Project setup</a>
     </nav>
@@ -78,7 +81,10 @@
               <div><label for="name">Project name</label><input id="name" name="name" required maxlength="24" placeholder="payments-api" autocomplete="off"></div>
               <div><label for="repository">GitHub repository (owner/name)</label><input id="repository" list="application-repositories" name="repository" required maxlength="180" pattern="[A-Za-z0-9_\-]+\/[A-Za-z0-9_.\-]+" placeholder="company/payments-api" autocomplete="off" spellcheck="false"></div>
               <div><label for="environment">Environment name</label><input id="environment" name="environment" required maxlength="20" value="preview" autocomplete="off"></div>
-              <div><label for="duration">Default preview duration (hours)</label><input id="duration" name="duration" type="number" min="1" max="24" value="4" required></div>
+              <div><label for="duration">Default preview lifetime (hours)</label>
+                <input id="duration" name="duration" type="number" min="1" max="24" value="4" aria-describedby="default-lifetime-help" required>
+                <p class="field-help" id="default-lifetime-help">Measured from when a preview reaches Ready.</p>
+              </div>
             </div>
             <div class="picker" data-source-picker="application">
               <button class="button subtle" type="button" data-picker-action="repositories">Load repositories</button>
@@ -958,7 +964,7 @@
           <pre class="publish-diff"><code id="connection-worker-command"></code></pre>
           <div class="inline-actions">
             <button type="button" class="button secondary" id="download-connection">Download connection settings</button>
-            <a class="text-button" id="connection-preview-link" href="/dashboard">Open Preview runs</a>
+            <a class="text-button" id="connection-preview-link" href="/workspace/projects">Open Projects</a>
           </div>
         </div>
       </fieldset>
@@ -1034,6 +1040,21 @@
       </div>
       </fieldset>
       </fieldset>
+      <section class="setup-section provision-monitor" id="provisioning-progress" aria-labelledby="provision-progress-title" hidden>
+        <h3 id="provision-progress-title">Provisioning progress</h3>
+        <p id="provision-progress-help">Open the runner’s provisioning-progress.json. If your browser supports folder access, follow the run directory to see updates.</p>
+        <div class="inline-actions">
+          <button type="button" class="button secondary" id="follow-provision-directory" hidden>Follow run directory</button>
+          <button type="button" class="button secondary" id="open-provision-progress">Open status file</button>
+          <button type="button" class="button secondary" id="stop-provision-follow" hidden>Stop following</button>
+          <input type="file" id="provision-progress-file" accept=".json" hidden>
+        </div>
+        <p id="provision-progress-status" role="status"></p>
+        <div id="provision-progress-result" hidden>
+          <p id="provision-progress-meta"></p>
+          <ol id="provision-progress-stages" class="run-timeline" aria-label="Provisioning stages"></ol>
+        </div>
+      </section>
       </section>
       <div class="step-footer">
         <button type="button" class="button secondary" id="setup-back">Back</button>

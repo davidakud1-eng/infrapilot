@@ -334,7 +334,11 @@ checks that the neighboring sample still responds.
 
 ## Inspect a run in the dashboard
 
-With the local API running, open http://127.0.0.1:8000/dashboard.
+With the local API running, open http://127.0.0.1:8000 for **Projects**.
+Choose **Add project** to start a separate setup draft. **Create preview**
+opens the request form with the saved setup or catalog app selected.
+**View runs** limits the history to that application. For the workspace-wide
+history, open http://127.0.0.1:8000/dashboard.
 The dashboard lists the latest 30 runs. Select a run or enter its full ID
 to inspect the request, Jenkins status, CI evidence, deployment and
 cleanup. Select **Refresh** to reload saved progress. Run IDs in the page
@@ -343,6 +347,64 @@ URL can be reopened on the same local InfraPilot instance.
 The dashboard also supports creating and ending local previews. The CLI
 remains available for operator workflows. Use the same loopback-only API
 setup described above.
+
+### Register a worker for an exact preview setup
+
+Run `infrapilot init-db` against the dashboard's database and restart the API
+and worker processes after updating. Complete Review for an existing
+platform or finish provisioning and use the worker command in the bundle.
+Add `--register-setup NAME` to the worker command, plus
+`--setup-lifetime HOURS` if you want to set the default lifetime. For example:
+
+```sh
+infrapilot worker-jenkins-eks --connection-config existing-platform.json --register-setup payments-staging
+```
+
+The worker verifies the Jenkins job or GitHub workflow and the Kubernetes
+target before it registers the setup. Use the same name and connection
+settings to resume the same queue. A different target or build configuration
+needs a different setup name. The setup appears in **Projects** after
+registration. Select **Create preview**, enter the commit and lifetime, or
+use `infrapilot submit FULL_COMMIT_SHA --setup-id SETUP_ID` with the ID the
+worker prints.
+
+A registered worker handles requests for its setup. To keep processing
+previously queued requests without a setup ID, run the corresponding
+legacy worker command without `--register-setup`. The manual workflow
+form remains available for those launches and the catalog demos.
+
+### Browse registry inventory and reuse a preview setup
+
+Open a run in **Preview runs**. **Registry inventory** lists pages of Docker
+Hub tags for the repository recorded on that run. Digest badges distinguish
+an exact tag manifest match from a match within a multi-platform tag. The
+optional API-host setting `INFRAPILOT_DOCKER_HUB_READ_TOKEN` accepts a Docker
+Hub API bearer token with read access to the relevant repository. Public
+repositories can be queried when Docker Hub permits anonymous access.
+
+To list JFrog artifacts for one application, configure these API-host
+environment variables and restart the API:
+
+- `INFRAPILOT_ARTIFACTORY_INVENTORY_PROJECT` is the application repository as `owner/name`.
+- `INFRAPILOT_ARTIFACTORY_INVENTORY_URL` is the HTTPS Artifactory base ending in `/artifactory`.
+- `INFRAPILOT_ARTIFACTORY_INVENTORY_REPOSITORY` is the repository key.
+- `INFRAPILOT_ARTIFACTORY_INVENTORY_PATH` is the Maven folder prefix, such as `com/example/payments`.
+- `INFRAPILOT_ARTIFACTORY_INVENTORY_TOKEN` is an access token scoped to read that repository and path.
+
+The JFrog listing shows the configured repository path. Use the original
+CI output for the artifact reference associated with a build. Keep both
+registry read tokens on the API host.
+
+If a GitHub Actions report download exhausts its automatic retries,
+**What to do next** offers **Retry report download**. The worker uses the
+recorded build and attempt. A new workflow dispatch is unnecessary.
+
+Run `infrapilot init-db` against the dashboard's database to enable saved
+projects. Open a preview that reached Ready and select **Save preview project**.
+In **Create preview**, select the saved project and choose **Use project**.
+Enter the new commit and queue as usual. The saved defaults include the
+repository, build route, workflow choice, and duration. The worker still
+uses its configured deployment target and checks the current release policy.
 
 ## Submit one automated Jenkins preview
 
@@ -549,9 +611,11 @@ variables used by the existing `dp-ansible` inventories. The generated
 variables override the historical host addresses in `group_vars/all/hosts.yml`.
 The inventory keeps its existing groups, SSH mode, roles and vault setup.
 
-Try the handoff offline from the InfraPilot repository:
+Try the handoff offline from the InfraPilot repository. Install the test
+dependencies in the active virtual environment before running the suite:
 
 ```sh
+python -m pip install -e '.[test]'
 infrapilot bootstrap-inventory examples/bootstrap/terraform-output.json --out inventory-vars.json --require-eks
 python -m unittest discover -s tests
 ```

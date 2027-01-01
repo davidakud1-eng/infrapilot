@@ -50,11 +50,6 @@ a Java 21 Maven app, a root Dockerfile, JaCoCo output, and port 8080 with
 creating a cluster.
 
 """
-        submit = f"""In Preview runs, select **GitHub Actions to kind**, choose
-**Generated workflow**, and enter `{reviewed.repository}` and a full commit
-SHA reachable from main. Or run:
-
-    infrapilot submit {reviewed.repository} FULL_APP_COMMIT --profile github-actions-kind --generated-workflow"""
     else:
         reviewed, workflow = review_kind_setup(settings)
         workflow_summary = (
@@ -63,8 +58,6 @@ SHA reachable from main. Or run:
             f"Approved revision: `{reviewed.workflow_sha}`"
         )
         install = ""
-        submit = (f"In Preview runs, select **GitHub Actions to kind** and choose catalog project\n"
-                  f"`{reviewed.project_id}`.")
     instructions = f"""# GitHub Actions and kind preview setup
 
 Application: `{reviewed.repository}`
@@ -83,9 +76,12 @@ starting the worker.
 
     export KUBECONFIG="$(pwd)/kind-run/kubeconfig"
     infrapilot worker-github-actions-kind --connection-config ./kind-run/github-actions-kind.json --check-only
-    infrapilot worker-github-actions-kind --connection-config ./kind-run/github-actions-kind.json
+    infrapilot worker-github-actions-kind --connection-config ./kind-run/github-actions-kind.json --register-setup "{reviewed.cluster_name}"
 
-{submit}
+Open **Projects** and select **Create preview** for the registered setup.
+Or use the setup ID printed by the worker:
+
+    infrapilot submit FULL_APP_COMMIT --setup-id SETUP_ID
 
 Preview cleanup removes the preview release. The local cluster remains
 available for later previews.

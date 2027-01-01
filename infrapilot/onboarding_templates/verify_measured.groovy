@@ -46,4 +46,9 @@ Path(".infrapilot-release/verify.json").write_text(json.dumps(checks), encoding=
 PY_VERIFY
                 '''
             }
+            post {
+                always {
+                    archiveArtifacts artifacts: 'target/site/jacoco/jacoco.xml', allowEmptyArchive: true, followSymlinks: false
+                }
+            }
         }

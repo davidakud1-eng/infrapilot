@@ -5,9 +5,10 @@ const { chromium } = require("playwright");
 
 async function submit(page, project, recording) {
   await page.getByText("Create preview", { exact: true }).click();
+  await page.getByRole("button", { name: "Enter workflow manually", exact: true }).click();
   const workflow = project ? "github-actions-kind" : "jenkins-kind";
   const selection = project ?? "dp-mywebapp";
-  await page.getByLabel("Workflow").selectOption(workflow);
+  await page.getByLabel("Workflow", { exact: true }).selectOption(workflow);
   await page.locator(`#project-id option[value="${selection}"]`).waitFor({ state: "attached" });
   await page.getByLabel("Project", { exact: true }).selectOption(selection);
   if (workflow === "jenkins-kind") {
@@ -26,10 +27,9 @@ async function submit(page, project, recording) {
 async function verify(page, run, image, state, title, recording) {
   await page.locator("#content").getByText(run, { exact: true }).waitFor();
   const detail = page.getByRole("heading", { name: "Deployment and cleanup" }).locator("..");
-  await detail.getByText("ready", { exact: true }).waitFor();
+  await page.locator(".run-timeline").getByText("Ready", { exact: true }).waitFor();
   await detail.getByText(image, { exact: true }).waitFor();
-  const evidence = page.getByRole("heading", { name: "Release evidence" }).locator("..");
-  await evidence.getByText("Eligible", { exact: true }).waitFor();
+  await page.locator("#run-release-checks").getByText("Release eligible", { exact: true }).waitFor();
   if (state === "cleaned") {
     await detail.getByText("cleaned", { exact: true }).waitFor();
     await page.locator("#runs [aria-current=true]").getByText("Cleaned up", { exact: true }).waitFor();

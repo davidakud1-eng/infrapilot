@@ -8,7 +8,7 @@ on:
         required: false
         type: string
       workflow_sha:
-        description: Reviewed InfraPilot build commit. Leave blank for automatic dispatch from this revision.
+        description: Optional workflow and Status source SHA. Defaults to main at checkout.
         required: false
         type: string
       record_demo:
@@ -34,7 +34,23 @@ jobs:
       - name: Check out InfraPilot
         uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683 # v4.2.2
         with:
+          ref: bde5c981374ed85c416ef973cb3c15fbdaa44514
+          fetch-depth: 0
           persist-credentials: false
+
+      - name: Pin the build workflow and Status source for this run
+        shell: bash
+        env:
+          WORKFLOW_SHA: ${{ inputs.workflow_sha }}
+        run: |
+          sha=${WORKFLOW_SHA:-$(git rev-parse --verify 'refs/remotes/origin/main^{commit}')}
+          [[ "$sha" =~ ^[0-9a-f]{40}$ ]]
+          echo "INFRAPILOT_GITHUB_WORKFLOW_SHA=$sha" >> "$GITHUB_ENV"
+
+      - name: Use only the acceptance driver from the verification branch
+        run: |
+          git rev-parse HEAD
+          git show "$GITHUB_SHA:scripts/check_github_kind.py" > scripts/check_github_kind.py
 
       - name: Set up InfraPilot and Chromium
         shell: bash
@@ -66,7 +82,6 @@ jobs:
         env:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
           INFRAPILOT_GITHUB_REPOSITORY: ${{ github.repository }}
-          INFRAPILOT_GITHUB_WORKFLOW_SHA: ${{ inputs.workflow_sha || github.sha }}
           INFRAPILOT_ACCEPTANCE_GITHUB_RUN: ${{ inputs.build_run_id }}
           INFRAPILOT_ACCEPTANCE_COMMIT: ${{ inputs.app_commit }}
           INFRAPILOT_DEMO_DIR: ${{ inputs.record_demo && !inputs.build_run_id && format('{0}/infrapilot-demo', runner.temp) || '' }}

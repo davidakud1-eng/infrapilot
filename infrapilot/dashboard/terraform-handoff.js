@@ -39,8 +39,7 @@ function readHostOverrides(value = "") {
     const mapping = pair && fields.pair_inventory_mode.value === "mapped";
     document.querySelector("#pair-inventory-mapping").hidden = pairMap.disabled = !mapping;
     pairMap.required = pairInventory.required = mapping;
-    pairInventory.setCustomValidity(mapping && !/\.ya?ml$/.test(pairInventory.value.trim())
-      ? "Choose an explicit YAML inventory for host mapping." : "");
+    if (pairInventory.hasAttribute("aria-invalid")) validatePlatformField(pairInventory);
     const clusterFromTerraform = fields.eks_source.value === "terraform";
     for (const input of [fields.pair_region, fields.pair_cluster]) {
       input.disabled = input.parentElement.hidden = !clusterFromTerraform;

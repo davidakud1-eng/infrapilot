@@ -660,6 +660,11 @@ body.app-shell .app-content > .layout { padding-bottom: 0; }
   color: var(--ip-ink);
 }
 .setup-options .source-mode-grid { margin-block: 0; }
+.setup-section p.platform-field-error:not(:empty) {
+  margin-top: .35rem;
+  color: #9c2f25;
+  font-size: .875rem;
+}
 .setup-choice-error, #connection-status[data-result="error"] { color: #9c2f25; }
 #connection-status[data-result] {
   padding: .8rem 1rem;

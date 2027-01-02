@@ -8,9 +8,8 @@ on:
         required: false
         type: string
       workflow_sha:
-        description: Reviewed main commit for the build workflow and Status source.
+        description: Optional workflow and Status source SHA. Defaults to main at checkout.
         required: false
-        default: 'd40f599666d88d70067a2bd2e2304fc833ba41d4'
         type: string
       record_demo:
         description: Record the browser demo
@@ -38,6 +37,15 @@ jobs:
           ref: bde5c981374ed85c416ef973cb3c15fbdaa44514
           fetch-depth: 0
           persist-credentials: false
+
+      - name: Pin the build workflow and Status source for this run
+        shell: bash
+        env:
+          WORKFLOW_SHA: ${{ inputs.workflow_sha }}
+        run: |
+          sha=${WORKFLOW_SHA:-$(git rev-parse --verify 'refs/remotes/origin/main^{commit}')}
+          [[ "$sha" =~ ^[0-9a-f]{40}$ ]]
+          echo "INFRAPILOT_GITHUB_WORKFLOW_SHA=$sha" >> "$GITHUB_ENV"
 
       - name: Use only the acceptance driver from the verification branch
         run: |
@@ -74,7 +82,6 @@ jobs:
         env:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
           INFRAPILOT_GITHUB_REPOSITORY: ${{ github.repository }}
-          INFRAPILOT_GITHUB_WORKFLOW_SHA: ${{ inputs.workflow_sha }}
           INFRAPILOT_ACCEPTANCE_GITHUB_RUN: ${{ inputs.build_run_id }}
           INFRAPILOT_ACCEPTANCE_COMMIT: ${{ inputs.app_commit }}
           INFRAPILOT_DEMO_DIR: ${{ inputs.record_demo && !inputs.build_run_id && format('{0}/infrapilot-demo', runner.temp) || '' }}

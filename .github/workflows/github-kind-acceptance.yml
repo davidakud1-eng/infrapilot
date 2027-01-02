@@ -34,7 +34,6 @@ jobs:
       - name: Check out InfraPilot
         uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683 # v4.2.2
         with:
-          ref: bde5c981374ed85c416ef973cb3c15fbdaa44514
           fetch-depth: 0
           persist-credentials: false
 
@@ -46,11 +45,6 @@ jobs:
           sha=${WORKFLOW_SHA:-$(git rev-parse --verify 'refs/remotes/origin/main^{commit}')}
           [[ "$sha" =~ ^[0-9a-f]{40}$ ]]
           echo "INFRAPILOT_GITHUB_WORKFLOW_SHA=$sha" >> "$GITHUB_ENV"
-
-      - name: Use only the acceptance driver from the verification branch
-        run: |
-          git rev-parse HEAD
-          git show "$GITHUB_SHA:scripts/check_github_kind.py" > scripts/check_github_kind.py
 
       - name: Set up InfraPilot and Chromium
         shell: bash

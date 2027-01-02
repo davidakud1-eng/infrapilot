@@ -1821,6 +1821,76 @@ function validateNodeCounts() {
     ? "EKS node counts must satisfy minimum ≤ desired ≤ maximum." : "");
 }
 
+// Match the source and network rules used by OnboardingRequest before leaving Platform.
+const sourcePath = /^[A-Za-z0-9_][A-Za-z0-9_.-]*(?:\/[A-Za-z0-9_][A-Za-z0-9_.-]*)*$/;
+const yamlPath = value => sourcePath.test(value) && /\.ya?ml$/.test(value);
+
+function bootstrapCidrError(value) {
+  const match = /^(\d{1,3}(?:\.\d{1,3}){3})\/(\d+)$/.exec(value);
+  const octets = match?.[1].split(".") ?? [];
+  const prefix = Number(match?.[2]);
+  if (!match || octets.some(part => Number(part) > 255 || /^0\d/.test(part)) || prefix > 32) {
+    return "Enter an IPv4 network with a prefix from /1 to /32, for example 192.0.2.10/32.";
+  }
+  if (prefix === 0) return "Use a restricted network. /0 allows every IPv4 address.";
+  const address = octets.reduce((total, part) => total * 256 + Number(part), 0);
+  if (address % (2 ** (32 - prefix)) !== 0) {
+    return "Use the network address for this prefix, or /32 for a single workstation.";
+  }
+  return "";
+}
+
+function commitError(value) {
+  return /^[a-f0-9]{40}$/i.test(value) ? "" : "Enter the full 40-character hexadecimal commit SHA.";
+}
+
+function rootError(value) {
+  return value === "." || sourcePath.test(value) ? "" : "Enter . or a relative directory such as platform, without parent segments.";
+}
+
+const platformChecks = {
+  ansible_commit: commitError,
+  terraform_commit: commitError,
+  vault_github_commit: commitError,
+  ansible_directory: rootError,
+  terraform_directory: rootError,
+  ansible_playbook: value => yamlPath(value) ? "" : "Enter a relative .yml or .yaml path such as playbooks/site.yml.",
+  pair_inventory(value) {
+    if (form.elements.pair_inventory_mode.value === "mapped") {
+      return yamlPath(value) ? "" : "Choose a relative YAML inventory path for host mapping, such as inventory/hosts.yml.";
+    }
+    return !value || sourcePath.test(value) ? "" : "Enter a relative inventory path or leave it blank to use the configured inventory.";
+  },
+  admin_cidr: bootstrapCidrError,
+};
+
+function validatePlatformField(input) {
+  if (!Object.hasOwn(platformChecks, input.name)) return;
+  const value = input.value.trim();
+  const message = input.willValidate && (value || input.required) ? platformChecks[input.name](value) : "";
+  input.setCustomValidity(message);
+  const id = input.id + "-error";
+  let error = document.getElementById(id);
+  if (!error && message) {
+    error = document.createElement("p");
+    error.className = "platform-field-error";
+    error.id = id;
+    error.setAttribute("role", "alert");
+    (input.closest(".source-combobox") || input).after(error);
+    input.setAttribute("aria-describedby", [input.getAttribute("aria-describedby"), id].filter(Boolean).join(" "));
+  }
+  if (error) {
+    error.textContent = message;
+    error.hidden = !message;
+    if (message) input.setAttribute("aria-invalid", "true");
+    else input.removeAttribute("aria-invalid");
+  }
+}
+
+form.addEventListener("input", event => {
+  if (event.target.hasAttribute("aria-invalid")) validatePlatformField(event.target);
+});
+
 function checkPanel(index) {
   validateNodeCounts();
   validateSeparateNodeCounts();
@@ -1834,6 +1904,7 @@ function checkPanel(index) {
   const panel = setupPanels[index];
   const controls = [...panel.querySelectorAll("input, select, textarea")];
   for (const control of controls) {
+    validatePlatformField(control);
     if (control.type === "text" && control.willValidate && control.closest("[data-connected-only]")) {
       control.value = control.value.trim();
     }

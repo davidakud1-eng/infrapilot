@@ -9,7 +9,8 @@ on:
         type: string
       workflow_sha:
         description: Reviewed main commit for the build workflow and Status source.
-        required: true
+        required: false
+        default: 'd40f599666d88d70067a2bd2e2304fc833ba41d4'
         type: string
       record_demo:
         description: Record the browser demo

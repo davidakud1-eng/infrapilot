@@ -8,8 +8,8 @@ on:
         required: false
         type: string
       workflow_sha:
-        description: Reviewed InfraPilot build commit. Leave blank for automatic dispatch from this revision.
-        required: false
+        description: Reviewed main commit for the build workflow and Status source.
+        required: true
         type: string
       record_demo:
         description: Record the browser demo
@@ -34,7 +34,14 @@ jobs:
       - name: Check out InfraPilot
         uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683 # v4.2.2
         with:
+          ref: bde5c981374ed85c416ef973cb3c15fbdaa44514
+          fetch-depth: 0
           persist-credentials: false
+
+      - name: Use only the acceptance driver from the verification branch
+        run: |
+          git rev-parse HEAD
+          git show "$GITHUB_SHA:scripts/check_github_kind.py" > scripts/check_github_kind.py
 
       - name: Set up InfraPilot and Chromium
         shell: bash
@@ -66,7 +73,7 @@ jobs:
         env:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
           INFRAPILOT_GITHUB_REPOSITORY: ${{ github.repository }}
-          INFRAPILOT_GITHUB_WORKFLOW_SHA: ${{ inputs.workflow_sha || github.sha }}
+          INFRAPILOT_GITHUB_WORKFLOW_SHA: ${{ inputs.workflow_sha }}
           INFRAPILOT_ACCEPTANCE_GITHUB_RUN: ${{ inputs.build_run_id }}
           INFRAPILOT_ACCEPTANCE_COMMIT: ${{ inputs.app_commit }}
           INFRAPILOT_DEMO_DIR: ${{ inputs.record_demo && !inputs.build_run_id && format('{0}/infrapilot-demo', runner.temp) || '' }}

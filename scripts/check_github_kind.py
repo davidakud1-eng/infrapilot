@@ -64,7 +64,7 @@ def automate(target, project_id, commit):
     dispatched = queued["automation"]
     require(dispatched["stage"] == "queued", f"Dispatch did not queue a build: {dispatched}")
     receipt = dispatched["github_run_id"]
-    print(f"PASS: browser submission triggered GitHub Actions run {receipt}", flush=True)
+    print(f"PASS: {project_id} preview {run} triggered GitHub Actions run {receipt}", flush=True)
 
     deadline = time.monotonic() + 42 * 60
     while time.monotonic() < deadline:
@@ -137,7 +137,7 @@ def main():
         run_id, image = deploy_prebuilt(target, image_repository, build_id)
     else:
         run_id, image = automate(target, "dp-mywebapp", os.environ["INFRAPILOT_ACCEPTANCE_COMMIT"])
-        status_run, status_image = automate(target, "catalog-status", os.environ["GITHUB_SHA"])
+        status_run, status_image = automate(target, "catalog-status", os.environ["INFRAPILOT_GITHUB_WORKFLOW_SHA"])
         browser("ready", status_run, status_image, "InfraPilot Status", clip="03-open-status")
     browser("ready", run_id, image, clip="04-open-dp")
     print(f"PASS: deployed {image} and opened the Java preview in Chromium", flush=True)
@@ -147,11 +147,15 @@ def main():
     browser("cleaned", run_id, image, clip="06-cleaned-dp")
     if not build_id:
         browser("ready", status_run, status_image, "InfraPilot Status", clip="07-status-still-live")
-        print("PASS: the second catalog project stayed healthy after ending the first", flush=True)
+        print(f"PASS: catalog-status {status_run} stayed healthy on {status_image} after ending DP", flush=True)
+        browser("end", status_run, status_image)
+        cli("worker", "--once", "--cleanup-context", CONTEXT, "--kind-ci-cleanup-namespace", preview.NAMESPACE)
+        browser("cleaned", status_run, status_image)
+        print("PASS: cleaned catalog-status and verified HTTP 410", flush=True)
     preview.check_endpoint(CONTEXT, deployment(neighbor)["target"]["release"])
     # The pull secret belongs to the operator and can serve other releases.
     preview.command("kubectl", *target, "get", "secret", PULL_SECRET, "-o", "name")
-    print("PASS: removed only the ended preview and verified its URL returned HTTP 410", flush=True)
+    print("PASS: verified DP cleanup and HTTP 410, neighbor health and pull secret retention", flush=True)
 
 
 if __name__ == "__main__":

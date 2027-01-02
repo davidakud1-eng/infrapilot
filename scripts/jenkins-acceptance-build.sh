@@ -1,5 +1,7 @@
 #!/usr/bin/env bash
 set -euo pipefail
+# Jenkins reuses the workspace even when the commit check fails.
+rm -f -- infrapilot-build-report.json
 test "$GIT_COMMIT" = "$INFRAPILOT_ACCEPTANCE_COMMIT"
 git init source
 git -C source fetch --depth=1 https://github.com/davidakud1-eng/dp-mywebapp.git "$GIT_COMMIT"
